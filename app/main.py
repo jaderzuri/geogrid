@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import db
+from . import db, prospecting
 from .config.branding import BRANDING, get_print_report_sections
 from .config.maps import map_settings
 from .competitive_metrics import (
@@ -51,6 +51,7 @@ from .live_finance import (
     LiveScanExecutor,
     attach_live_scan_ids,
     finish_live_scan,
+    live_request_status,
     reserve_live_scan,
     scan_fingerprint,
 )
@@ -414,12 +415,30 @@ async def _run_live_batch(executor: LiveScanExecutor) -> None:
             )
             if db.get_scan(scan_id, with_points=False)["status"] == "failed":
                 break
+            try:
+                await asyncio.to_thread(prospecting.capture_completed_scan, scan_id)
+            except Exception:
+                log.exception("Live candidate capture failed for scan %s", scan_id)
     finally:
         await executor.finish()
         for scan_id in executor.scan_ids:
             scan = db.get_scan(scan_id, with_points=False)
             if scan and scan["status"] == "running":
                 db.finish_scan(scan_id, "failed", None, None, "Live batch interrupted")
+
+
+@app.get("/api/commercial/admin/live-scans/{key}")
+@app.delete("/api/commercial/admin/live-scans/{key}")
+def inspect_live_request(key: UUID, request: Request):
+    _check_origin(request)
+    _require_secure_admin_request(request)
+    operator = _require_admin_session(request)
+    try:
+        return live_request_status(key, operator, discard=request.method == "DELETE")
+    except LiveIdempotencyConflict as error:
+        raise HTTPException(409, "Chave Live indisponível.") from error
+    except LiveFinanceError as error:
+        raise HTTPException(503, "Não foi possível verificar a reserva Live.") from error
 
 
 @app.post("/api/commercial/admin/live-scans", status_code=202)
@@ -460,13 +479,17 @@ def start_live_scans(
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
+    depth = prospecting.live_depth_configuration()["depth"]
+    if depth > 20 and not prospecting.prospecting_storage_approved():
+        raise HTTPException(403, "A profundidade ampliada exige autorização de prospecção.")
+
     fingerprint = scan_fingerprint(
         operator_id=operator,
         business_id=body.business_id,
         keywords=keywords,
         grid_size=body.grid_size,
         spacing_km=body.spacing_km,
-        center=(lat, lng),
+        center=(lat, lng), depth=depth,
     )
     try:
         reservation = reserve_live_scan(
@@ -475,7 +498,7 @@ def start_live_scans(
             operator_id=operator,
             business_id=body.business_id,
             grid_size=body.grid_size,
-            keyword_count=len(keywords),
+            keyword_count=len(keywords), depth=depth,
         )
     except (LiveBudgetDenied, LiveIdempotencyConflict) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -489,12 +512,12 @@ def start_live_scans(
         for keyword in keywords:
             scan_id = db.create_scan(body.business_id, keyword, body.grid_size, body.spacing_km, lat, lng)
             scan_ids.append(scan_id)
-            db.set_scan_result_provider(scan_id, "dataforseo_live")
+            db.set_scan_result_provider(scan_id, "dataforseo_live", live_depth=depth)
         if not attach_live_scan_ids(idempotency_key, reservation.claim_token, scan_ids):
             raise LiveFinanceUnavailable("Unable to attach reserved scan IDs")
         background.add_task(
             _run_live_batch,
-            LiveScanExecutor(idempotency_key, reservation.claim_token, operator, scan_ids),
+            LiveScanExecutor(idempotency_key, reservation.claim_token, operator, scan_ids, depth=depth),
         )
     except Exception as error:
         log.exception("Live scan could not be queued")

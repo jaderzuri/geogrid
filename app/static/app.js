@@ -398,6 +398,36 @@ const manualLive = scanUrl === "/api/commercial/admin/live-scans";
 $("#liveLogin").hidden = !manualLive;
 const liveRetryStorage = "geogrid-manual-live-request";
 
+$("#recoverLive").hidden = !manualLive;
+$("#recoverLive").addEventListener("click", async () => {
+  try {
+    const pending = JSON.parse(sessionStorage.getItem(liveRetryStorage) || "null");
+    if (!pending) {
+      say("#runMsg", "ok", "Nenhum pedido Live pendente nesta sessão.");
+      return;
+    }
+    const path = `${scanUrl}/${encodeURIComponent(pending.key)}`;
+    let result = await api(path);
+    if (result.status === "absent" && confirm("O ledger ainda não contém o pedido. Descartar a chave e impedir um envio atrasado?")) {
+      result = await api(path, { method: "DELETE" });
+    }
+    if (result.status === "discarded") {
+      sessionStorage.removeItem(liveRetryStorage);
+      say("#runMsg", "ok", "Pedido descartado sem reserva. Uma submissão atrasada será bloqueada.");
+    } else if (result.scan_ids.length) {
+      await openScan(result.scan_ids[0]);
+      sessionStorage.removeItem(liveRetryStorage);
+      say("#runMsg", "ok", `Pedido Live recuperado: ${result.status}.`);
+    } else {
+      say("#runMsg", "err", `Pedido Live: ${result.status}. A chave foi preservada.`);
+    }
+  } catch (error) {
+    say("#runMsg", "err", [401, 403].includes(error.status)
+      ? "Entre novamente como operador para recuperar o pedido Live."
+      : error.message);
+  }
+});
+
 $("#runBtn").addEventListener("click", async () => {
   const kws = keywords();
   if (!S.business) return;
@@ -411,18 +441,32 @@ $("#runBtn").addEventListener("click", async () => {
     const headers = { "Content-Type": "application/json" };
     if (manualLive) {
       const previous = JSON.parse(sessionStorage.getItem(liveRetryStorage) || "null");
-      if (previous && previous.body !== body) {
-        throw new Error("Há um pedido Live pendente. Reenvie os mesmos parâmetros para recuperar o status.");
+      if (previous) {
+        const path = `${scanUrl}/${encodeURIComponent(previous.key)}`;
+        let prior = await api(path);
+        if (prior.status === "absent" && previous.body !== body) {
+          prior = await api(path, { method: "DELETE" });
+        }
+        if (prior.status === "discarded") {
+          sessionStorage.removeItem(liveRetryStorage);
+        } else if (prior.status !== "absent") {
+          if (prior.scan_ids.length) {
+            sessionStorage.removeItem(liveRetryStorage);
+            await openScan(prior.scan_ids[0]);
+            say("#runMsg", "ok", "Pedido Live anterior recuperado. Revise o resultado antes de executar outra pesquisa.");
+          } else {
+            say("#runMsg", "err", `Pedido anterior: ${prior.status}. Verifique a reserva no painel financeiro.`);
+          }
+          return;
+        }
       }
-      const pending = previous || { body, key: crypto.randomUUID() };
+      const stored = JSON.parse(sessionStorage.getItem(liveRetryStorage) || "null");
+      const pending = stored || { body, key: crypto.randomUUID() };
       sessionStorage.setItem(liveRetryStorage, JSON.stringify(pending));
       headers["Idempotency-Key"] = pending.key;
     }
     const { scan_ids, status } = await api(scanUrl, { method: "POST", headers, body });
     if (!scan_ids.length) {
-      if (status === "failed" || status === "released") {
-        sessionStorage.removeItem(liveRetryStorage);
-      }
       say("#runMsg", "err", `Pedido Live com status ${status}.`);
       return;
     }
@@ -431,10 +475,10 @@ $("#runBtn").addEventListener("click", async () => {
     await loadHistory();
     await openScan(scan_ids[0]);
   } catch (err) {
-    if (manualLive && [409, 422].includes(err.status)) {
-      sessionStorage.removeItem(liveRetryStorage);
-    }
-    say("#runMsg", "err", err.message);
+    const authentication = manualLive && [401, 403].includes(err.status);
+    say("#runMsg", "err", authentication
+      ? "Entre novamente como operador para recuperar o pedido Live pendente."
+      : err.message);
   } finally { $("#runBtn").disabled = false; }
 });
 

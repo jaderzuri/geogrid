@@ -57,6 +57,22 @@
           <ul id="standard-progress"></ul>
         </form>
       </details>
+      <details class="panel" id="prospect-settings">
+        <summary>Oportunidades comerciais · Configurações</summary>
+        <form id="live-depth-form">
+          <label>Profundidade da prospecção Live
+            <input id="live-depth" type="number" min="20" max="100" required>
+          </label>
+          <button type="submit">Salvar profundidade</button>
+          <p>Os indicadores usam os 20 primeiros resultados. Profundidades maiores exigem tarifa aprovada.</p>
+          <p id="live-depth-status" role="status"></p>
+        </form>
+        <form id="prospect-reprocess">
+          <label>ID da pesquisa Live concluída <input id="prospect-reprocess-id" type="number" min="1" required></label>
+          <button type="submit">Importar candidatos armazenados</button>
+          <p id="prospect-reprocess-status" role="status"></p>
+        </form>
+      </details>
       <details class="panel" id="finance-panel">
         <summary>Controle financeiro</summary>
         <button id="finance-refresh" type="button">Atualizar saldos</button>
@@ -95,9 +111,20 @@
             Fonte
             <input id="provider" maxlength="100" placeholder="dataforseo_standard">
           </label>
+          <div id="candidate-filters" hidden>
+            <label>Categoria <input id="candidate-category" maxlength="200"></label>
+            <label>Pesquisa <input id="candidate-scan-id" type="number" min="1"></label>
+            <label>Palavra-chave <input id="candidate-keyword" maxlength="255"></label>
+            <label>Contato <select id="candidate-contact">
+              <option value="">Todos</option><option value="phone">Telefone disponível</option>
+              <option value="mobile">Celular</option><option value="landline">Fixo</option>
+              <option value="website">Website disponível</option><option value="none">Sem contato</option>
+            </select></label>
+          </div>
           <button id="search" class="button" type="button">Filtrar</button>
           <a id="export" class="button secondary" href="/api/commercial/admin/export/leads.csv">Exportar CSV elegível</a>
         </div>
+        <p id="candidate-summary" hidden aria-live="polite"></p>
         <p id="notice" role="status" aria-live="polite"></p>
         <div class="table-wrap">
           <table>

@@ -242,3 +242,28 @@ def test_additional_contact_fields_are_captured_when_available(monkeypatch):
     assert second["url"] is None
     assert second["position"] is None
 
+
+
+@pytest.mark.parametrize("depth", [20, 100])
+def test_live_depth_is_sent_without_truncating_the_provider_response_early(monkeypatch, depth):
+    def handler(request):
+        assert json.loads(request.content)[0]["depth"] == depth
+        payload = response_for(items=[
+            {"type": "maps_search", "title": f"Empresa {i}", "cid": str(i), "rank_absolute": i}
+            for i in range(1, 101)
+        ])
+        payload["tasks"][0]["cost"] = 0.01
+        return httpx.Response(200, json=payload)
+
+    install_transport(monkeypatch, handler)
+
+    async def run():
+        fetcher = DataForSEOFetcher(Resolver(), login="fixture", password="fixture")
+        try:
+            results, cost = await fetcher._fetch_with_cost("padaria", -23.5, -46.6, depth=depth)
+            assert len(results) == depth
+            assert results[-1]["position"] == depth and cost is not None
+        finally:
+            await fetcher.close()
+
+    asyncio.run(run())

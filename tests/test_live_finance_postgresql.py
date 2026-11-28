@@ -144,7 +144,7 @@ def test_operator_route_reserves_before_provider_and_replays(ledger, tmp_path, m
     for setting in (
         "GEOGRID_MANUAL_LIVE_ENABLED", "ZURI_COMMERCIAL_DIAGNOSTICS_ENABLED",
         "ZURI_DATAFORSEO_COMMERCIAL_USE_APPROVED", "ZURI_GOOGLE_UPSTREAM_USE_APPROVED",
-        "GEOGRID_MAP_PROVIDER_COMMERCIAL_USE_APPROVED",
+        "GEOGRID_MAP_PROVIDER_COMMERCIAL_USE_APPROVED", "ZURI_PROSPECTING_DATA_USE_APPROVED",
     ):
         monkeypatch.setenv(setting, "true")
     monkeypatch.setenv("GEOGRID_FETCHER", " DataForSEO ")
@@ -170,7 +170,7 @@ def test_operator_route_reserves_before_provider_and_replays(ledger, tmp_path, m
             try:
                 await asyncio.sleep(.015)
                 calls.append((keyword, lat, lng))
-                return [{"name": "Fixture", "cid": "test"}], Decimal(".008")
+                return [{"name": "Fixture", "cid": "test"}, {"name": "Candidate", "cid": "rival"}], Decimal(".008")
             finally:
                 active -= 1
 
@@ -180,6 +180,9 @@ def test_operator_route_reserves_before_provider_and_replays(ledger, tmp_path, m
     with TestClient(main.app, base_url="https://testserver") as api:
         business_id = db.upsert_business({"name": "Fixture", "cid": "test", "lat": -23.5, "lng": -46.6})
         payload = {"business_id": business_id, "keywords": ["first", "second"], "grid_size": 3}
+        recovery = f"{path}/{headers['Idempotency-Key']}"
+        assert api.get(recovery).status_code == 401
+        assert api.delete(recovery).status_code == 401
         assert api.post(path, headers=headers, json=payload).status_code == 401
         assert api.post("/api/scans", json=payload).status_code == 403
         assert api.post("/api/commercial/admin/login", json={
@@ -197,6 +200,10 @@ def test_operator_route_reserves_before_provider_and_replays(ledger, tmp_path, m
         assert result.status_code == 202
         scan_ids = result.json()["scan_ids"]
         assert len(scan_ids) == 2
+        assert api.delete(recovery).json() == {"scan_ids": scan_ids, "status": "completed"}
+        prospects = api.get("/api/commercial/admin/prospects").json()
+        assert prospects["summary"]["unique_companies"] == 1
+        assert prospects["items"][0]["observation_count"] == 18
         assert all(db.get_scan(scan_id)["result_provider"] == "dataforseo_live" for scan_id in scan_ids)
         assert api.post(path, headers=headers, json=payload).json() == {
             "scan_ids": scan_ids, "status": "completed",
@@ -220,3 +227,66 @@ async def test_unreserved_fetch_is_blocked(monkeypatch):
             await fetcher.fetch("fixture", 0, 0)
     finally:
         await fetcher._client.aclose()
+
+
+def test_live_discard_fences_late_post_and_approved_depth_uses_separate_price(ledger):
+    from app.live_finance import live_request_status
+
+    key = uuid4()
+    assert live_request_status(key, "operator.test")["status"] == "absent"
+    assert live_request_status(key, "operator.test", discard=True)["status"] == "discarded"
+    with pytest.raises(finance.LiveIdempotencyConflict):
+        reserve(key)
+    with pytest.raises(finance.LiveIdempotencyConflict):
+        live_request_status(key, "another", discard=True)
+
+    new_key = uuid4()
+    args = dict(
+        idempotency_key=new_key, request_fingerprint="depth100", operator_id="operator.test",
+        business_id=1, grid_size=3, keyword_count=1, depth=100,
+    )
+    with pytest.raises(finance.LiveBudgetDenied):
+        finance.reserve_live_scan(**args)
+    with psycopg.connect(ledger) as connection:
+        connection.execute("""
+            INSERT INTO geogrid_live_depth_tariffs (depth,unit_cost_usd,evidence_reference,approved_by,enabled)
+            VALUES (100,.03,'fixture only','test',true)
+            ON CONFLICT (depth) DO UPDATE SET enabled = true
+        """)
+    result = finance.reserve_live_scan(**args)
+    assert result.reserved_usd == Decimal(".27")
+    assert finance.attach_live_scan_ids(new_key, result.claim_token, [101])
+    assert live_request_status(new_key, "operator.test", discard=True)["scan_ids"] == [101]
+    assert not authorize(result, 0)
+    assert finance.authorize_live_query(
+        idempotency_key=new_key, claim_token=result.claim_token, operator_id="operator.test",
+        scan_id=101, scan_index=0, point_index=0, depth=100,
+    )
+    with psycopg.connect(ledger) as connection:
+        connection.execute("UPDATE geogrid_live_depth_tariffs SET enabled = false WHERE depth = 100")
+    assert not finance.authorize_live_query(
+        idempotency_key=new_key, claim_token=result.claim_token, operator_id="operator.test",
+        scan_id=101, scan_index=0, point_index=1, depth=100,
+    )
+
+
+def test_live_discard_races_with_reservation_under_shared_lock(ledger):
+    from app.live_finance import live_request_status
+
+    key = uuid4()
+
+    def try_reserve():
+        try:
+            return reserve(key)
+        except finance.LiveIdempotencyConflict:
+            return None
+
+    reservation, result = race(
+        try_reserve, lambda: live_request_status(key, "operator.test", discard=True),
+    )
+    if reservation is None:
+        assert result["status"] == "discarded"
+        assert balances(ledger) == []
+    else:
+        assert reservation.created and result["status"] == "reserved"
+        assert balances(ledger) == [(Decimal(".18"), 0)] * 2

@@ -67,6 +67,7 @@ def scan_fingerprint(
     grid_size: int,
     spacing_km: float,
     center: tuple[float, float],
+    depth: int = 20,
 ) -> str:
     """Hash all parameters whose change must prevent idempotent resubmission."""
 
@@ -78,6 +79,7 @@ def scan_fingerprint(
             "grid_size": grid_size,
             "spacing_km": spacing_km,
             "center": center,
+            **({"depth": depth} if depth != 20 else {}),
         },
         ensure_ascii=True,
         sort_keys=True,
@@ -170,6 +172,16 @@ def _update_budget_amounts(
         raise LiveFinanceUnavailable("Shared budget ledger counters are inconsistent")
 
 
+def _unit_cost(connection, control, depth: int):
+    if depth == 20:
+        return control["estimated_live_task_cost_usd"]
+    price = connection.execute(
+        "SELECT unit_cost_usd FROM geogrid_live_depth_tariffs WHERE depth = %s AND enabled",
+        (depth,),
+    ).fetchone()
+    return price["unit_cost_usd"] if price else None
+
+
 def reserve_live_scan(
     *,
     idempotency_key: uuid.UUID,
@@ -178,11 +190,17 @@ def reserve_live_scan(
     business_id: int,
     grid_size: int,
     keyword_count: int,
+    depth: int = 20,
 ) -> LiveReservation:
     total_queries = grid_size * grid_size * keyword_count
     try:
         with _connect() as connection:
             _lock_shared_ledger(connection)
+            if connection.execute(
+                "SELECT 1 FROM geogrid_live_request_discards WHERE idempotency_key = %s",
+                (idempotency_key,),
+            ).fetchone():
+                raise LiveIdempotencyConflict("This Live request was discarded")
             existing = connection.execute(
                 """
                 SELECT request_fingerprint, claim_token, status, scan_ids,
@@ -218,13 +236,15 @@ def reserve_live_scan(
                 FOR UPDATE
                 """
             ).fetchone()
+            unit_cost = _unit_cost(connection, control, depth) if control else None
             if (
                 not control
                 or not control["enabled"]
                 or control["daily_cap_usd"] is None
                 or control["default_event_cap_usd"] is None
-                or control["estimated_live_task_cost_usd"] is None
-                or control["estimated_live_task_cost_usd"] <= 0
+                or unit_cost is None
+                or not unit_cost.is_finite()
+                or unit_cost <= 0
             ):
                 raise LiveBudgetDenied(
                     "Live pricing or global financial controls are not configured"
@@ -241,7 +261,6 @@ def reserve_live_scan(
             if active:
                 raise LiveBudgetDenied("An active Live scan must finish or be reconciled")
 
-            unit_cost = control["estimated_live_task_cost_usd"]
             reserved = _decimal(unit_cost * total_queries, allow_zero=False)
             daily_key = datetime.now(timezone.utc).date().isoformat()
             event_key = _EVENT_KEY
@@ -290,9 +309,9 @@ def reserve_live_scan(
                     idempotency_key, request_fingerprint, operator_id,
                     business_id, grid_size, keyword_count, total_queries,
                     unit_cost_usd, reserved_usd, remaining_reserved_usd,
-                    budget_daily_key, budget_event_key, claim_token, status
+                    budget_daily_key, budget_event_key, claim_token, depth, status
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'reserved')
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'reserved')
                 """,
                 (
                     idempotency_key,
@@ -308,6 +327,7 @@ def reserve_live_scan(
                     daily_key,
                     event_key,
                     claim_token,
+                    depth,
                 ),
             )
             _update_budget_amounts(
@@ -394,6 +414,7 @@ def authorize_live_query(
     scan_index: int,
     scan_id: int,
     point_index: int,
+    depth: int = 20,
 ) -> bool:
     try:
         with _connect() as connection:
@@ -423,7 +444,8 @@ def authorize_live_query(
                 or request["scan_ids"][scan_index] != scan_id
                 or point_index < 0
                 or point_index >= request["grid_size"] * request["grid_size"]
-                or control["estimated_live_task_cost_usd"] != request["unit_cost_usd"]
+                or request["depth"] != depth
+                or _unit_cost(connection, control, depth) != request["unit_cost_usd"]
                 or request["remaining_reserved_usd"] < request["unit_cost_usd"]
             ):
                 return False
@@ -803,6 +825,7 @@ class LiveScanExecutor:
     claim_token: uuid.UUID
     operator_id: str
     scan_ids: list[int]
+    depth: int = 20
     max_in_flight: ClassVar[int] = _MAX_IN_FLIGHT
 
     async def fetch_point(
@@ -815,6 +838,11 @@ class LiveScanExecutor:
         scan_id: int,
         grid_size: int,
     ) -> list[dict]:
+        if self.depth > 20:
+            from .commercial import prospecting_storage_approved
+
+            if not prospecting_storage_approved():
+                raise FetchStatusError("Prospecting use is no longer approved", category="financial_authorization")
         if not isinstance(fetcher, CostAwareFetcher):
             raise FetchStatusError(
                 "The configured Live provider does not expose a verifiable task cost",
@@ -830,6 +858,7 @@ class LiveScanExecutor:
                 scan_index=scan_index,
                 scan_id=scan_id,
                 point_index=point_index,
+                depth=self.depth,
             )
         except LiveFinanceError as error:
             raise FetchStatusError(
@@ -844,7 +873,7 @@ class LiveScanExecutor:
 
         try:
             results, actual_cost = await fetcher._fetch_with_cost(
-                keyword, point.lat, point.lng
+                keyword, point.lat, point.lng, **({"depth": self.depth} if self.depth != 20 else {})
             )
         except FetchStatusError as error:
             if error.cost_usd is None:
@@ -985,5 +1014,36 @@ def financial_overview() -> dict:
                   AND q.state IN ('authorized','uncertain')
             """).fetchone()
             return {"control": control, "balances": pools, "live_scans": scans, "live_queries": queries}
+    except psycopg.Error as error:
+        raise _translate_database_error(error) from error
+
+
+def live_request_status(key: uuid.UUID, operator_id: str, *, discard: bool = False) -> dict:
+    """Look up a user's request or permanently fence off an unreserved key."""
+    try:
+        with _connect() as connection:
+            _lock_shared_ledger(connection)
+            row = connection.execute(
+                "SELECT status, scan_ids, operator_id FROM geogrid_live_scans WHERE idempotency_key = %s",
+                (key,),
+            ).fetchone()
+            if row:
+                if row["operator_id"] != operator_id:
+                    raise LiveIdempotencyConflict("Live key is unavailable")
+                return {"status": row["status"], "scan_ids": row["scan_ids"] or []}
+            tombstone = connection.execute(
+                "SELECT operator_id FROM geogrid_live_request_discards WHERE idempotency_key = %s",
+                (key,),
+            ).fetchone()
+            if tombstone:
+                if tombstone["operator_id"] != operator_id:
+                    raise LiveIdempotencyConflict("Live key is unavailable")
+                return {"status": "discarded", "scan_ids": []}
+            if discard:
+                connection.execute(
+                    "INSERT INTO geogrid_live_request_discards (idempotency_key, operator_id) VALUES (%s, %s)",
+                    (key, operator_id),
+                )
+            return {"status": "discarded" if discard else "absent", "scan_ids": []}
     except psycopg.Error as error:
         raise _translate_database_error(error) from error

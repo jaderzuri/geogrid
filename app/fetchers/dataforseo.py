@@ -139,7 +139,7 @@ class DataForSEOFetcher:
         return cost
 
     @staticmethod
-    def _parse_items(task: dict) -> list[dict]:
+    def _parse_items(task: dict, depth: int = MAX_RESULTS) -> list[dict]:
         result = task.get("result")
         if result is None or result == []:
             return []
@@ -167,9 +167,9 @@ class DataForSEOFetcher:
                 "address": item.get("address"),
                 "phone": item.get("phone"),
                 "url": item.get("url"),
-                "position": item.get("position"),
+                "position": item.get("position") or item.get("rank_absolute"),
             })
-        return out[:MAX_RESULTS]
+        return out[:depth]
 
     @classmethod
     def _raise_http_error(cls, response: httpx.Response) -> None:
@@ -215,10 +215,12 @@ class DataForSEOFetcher:
         )
 
     async def _fetch_with_cost(
-        self, keyword: str, lat: float, lng: float
+        self, keyword: str, lat: float, lng: float, *, depth: int = MAX_RESULTS
     ) -> tuple[list[dict], Decimal | None]:
+        if not MAX_RESULTS <= depth <= 100:
+            raise ValueError("Unsupported Live depth")
         body = [{"keyword": keyword, "location_coordinate": f"{lat},{lng},{self.zoom}z",
-                 "language_code": self.lang, "depth": MAX_RESULTS}]
+                 "language_code": self.lang, "depth": depth}]
         try:
             resp = await self._client.post(ENDPOINT, json=body)
         except httpx.HTTPError as error:
@@ -267,7 +269,7 @@ class DataForSEOFetcher:
             task_message = None
         if task_code != 20000:
             try:
-                results = self._parse_items(task) if task_code == 40106 else []
+                results = self._parse_items(task, depth) if task_code == 40106 else []
             except (AttributeError, TypeError, ValueError) as error:
                 raise FetchStatusError(
                     f"DataForSEO {task_code}: Invalid result payload",
@@ -284,7 +286,7 @@ class DataForSEOFetcher:
             )
 
         try:
-            results = self._parse_items(task)
+            results = self._parse_items(task, depth)
         except (AttributeError, TypeError, ValueError) as error:
             raise FetchStatusError(
                 f"DataForSEO {task_code}: Invalid result payload",

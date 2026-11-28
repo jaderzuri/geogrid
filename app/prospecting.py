@@ -3,6 +3,8 @@
 import hashlib
 import json
 import math
+import os
+import re
 import unicodedata
 
 from . import db
@@ -12,6 +14,7 @@ from .commercial import prospecting_storage_approved
 _LICENSE_LABELS = {
     "simulator": "synthetic-only",
     "dataforseo_standard": "operator-approved-use",
+    "dataforseo_live": "operator-approved-use",
 }
 
 
@@ -26,13 +29,17 @@ def _normalized(value: str) -> str:
 
 def _candidate_identity(provider: str, candidate: dict) -> tuple[str, str] | None:
     cid = candidate.get("cid")
+    if provider == "dataforseo_live" and isinstance(cid, int) and not isinstance(cid, bool):
+        cid = str(cid)
     if isinstance(cid, str) and cid.strip():
         kind, value = "cid", cid.strip().casefold()
     else:
         place_id = candidate.get("place_id")
         if isinstance(place_id, str) and place_id.strip():
-            kind, value = "place_id", place_id.strip().casefold()
+            kind, value = "place_id", place_id.strip() if provider == "dataforseo_live" else place_id.strip().casefold()
         else:
+            if provider == "dataforseo_live":
+                return None
             name = candidate.get("name")
             if not isinstance(name, str) or not name.strip():
                 return None
@@ -60,7 +67,7 @@ def _candidate_identity(provider: str, candidate: dict) -> tuple[str, str] | Non
 def _target_match(candidate: dict, point: dict, target: dict) -> bool:
     cid = candidate.get("cid")
     place_id = candidate.get("place_id")
-    if cid and target.get("cid") and cid == target["cid"]:
+    if cid and target.get("cid") and str(cid) == str(target["cid"]):
         return True
     if place_id and target.get("place_id") and place_id == target["place_id"]:
         return True
@@ -85,7 +92,7 @@ def _qualification(data_mode: str, observations: int, best_rank: int | None) -> 
 
 
 def capture_completed_scan(scan_id: int) -> dict:
-    """Idempotently retain eligible competitors from a completed commercial Express scan."""
+    """Retain eligible competitors from completed Express or manual Live scans."""
 
     scan = db.get_scan(scan_id)
     if not scan or scan["status"] != "done":
@@ -93,7 +100,7 @@ def capture_completed_scan(scan_id: int) -> dict:
     provider = str(scan.get("result_provider") or "unknown")
     if provider not in _LICENSE_LABELS:
         return {"captured": 0, "reason": "provider_not_eligible"}
-    if provider == "dataforseo_standard" and not prospecting_storage_approved():
+    if provider != "simulator" and not prospecting_storage_approved():
         return {"captured": 0, "reason": "prospecting_use_not_approved"}
 
     with db.connect() as connection:
@@ -107,8 +114,17 @@ def capture_completed_scan(scan_id: int) -> dict:
             "WHERE d.scan_id = ?",
             (scan_id,),
         ).fetchone()
-        if not diagnostic or diagnostic["product_id"] != "express":
+        if provider == "dataforseo_live":
+            if scan.get("origin") != "web":
+                return {"captured": 0, "reason": "not_manual_live"}
+            diagnostic = {
+                "id": None, "lead_id": None, "target_cid": scan["business_cid"],
+                "target_place_id": scan["business_place_id"], "target_name": scan["business_name"],
+            }
+        elif not diagnostic or diagnostic["product_id"] != "express":
             return {"captured": 0, "reason": "not_commercial_express"}
+
+        store_coordinates = provider == "simulator" or prospecting_coordinates_approved()
 
         data_mode = "synthetic" if provider == "simulator" else "authorized"
         export_eligible = int(
@@ -116,6 +132,16 @@ def capture_completed_scan(scan_id: int) -> dict:
         )
         observed_at = scan.get("finished") or db.now()
         grouped: dict[str, dict] = {}
+        raw_count = 0
+        extras = {}
+        if provider == "dataforseo_live":
+            extras = {
+                (row["point_row"], row["point_col"]): json.loads(row["results"])
+                for row in connection.execute(
+                    "SELECT point_row, point_col, results FROM live_prospecting_point_results WHERE scan_id = ?",
+                    (scan_id,),
+                )
+            }
         for point in scan.get("points", []):
             if point["status"] != "ok":
                 continue
@@ -123,6 +149,7 @@ def capture_completed_scan(scan_id: int) -> dict:
             point_results = point["results"]
             if isinstance(point_results, str):
                 point_results = json.loads(point_results or "[]")
+            point_results = point_results + extras.get((point["row"], point["col"]), [])
             for result_rank, result in enumerate(
                 point_results, start=1
             ):
@@ -142,6 +169,7 @@ def capture_completed_scan(scan_id: int) -> dict:
                 identity = _candidate_identity(provider, candidate)
                 if identity is None:
                     continue
+                raw_count += 1
                 identity_type, identity_hash = identity
                 existing = by_identity.get(identity_hash)
                 if existing and existing["result_rank"] <= result_rank:
@@ -162,12 +190,12 @@ def capture_completed_scan(scan_id: int) -> dict:
                         and result.get("url").strip()
                         else None
                     ),
-                    "cid": result.get("cid"),
-                    "place_id": result.get("place_id"),
+                    "cid": str(result.get("cid") or "").strip() or None,
+                    "place_id": str(result.get("place_id") or "").strip() or None,
                     "address": result.get("address"),
                     "category": result.get("category"),
-                    "lat": result.get("lat"),
-                    "lng": result.get("lng"),
+                    "lat": result.get("lat") if store_coordinates else None,
+                    "lng": result.get("lng") if store_coordinates else None,
                     "result_rank": result_rank,
                     "provider_position": (
                         result["position"]
@@ -204,7 +232,8 @@ def capture_completed_scan(scan_id: int) -> dict:
                     )
                     for key in ("phone", "website"):
                         if not current[key] and candidate[key]:
-                            current[key] = candidate[key]
+                            if candidate[key] is not None:
+                                current[key] = candidate[key]
                     if candidate["result_rank"] < current["result_rank"]:
                         for key in (
                             "name",
@@ -218,18 +247,38 @@ def capture_completed_scan(scan_id: int) -> dict:
                             "lng",
                             "result_rank",
                         ):
-                            current[key] = candidate[key]
+                            if candidate[key] is not None:
+                                current[key] = candidate[key]
 
         captured = 0
         new_candidates = 0
         previously_known = 0
+        conflicts = 0
+        seen_ids = set()
         for candidate in grouped.values():
             existing = connection.execute(
                 "SELECT * FROM commercial_prospects WHERE identity_hash = ?",
                 (candidate["identity_hash"],),
             ).fetchone()
+            if provider == "dataforseo_live":
+                matches = connection.execute(
+                    "SELECT * FROM commercial_prospects WHERE source_provider = ? "
+                    "AND (cid = ? OR place_id = ? OR identity_hash = ?)",
+                    (provider, candidate["cid"], candidate["place_id"], candidate["identity_hash"]),
+                ).fetchall()
+                if len(matches) > 1 or (matches and any(
+                    matches[0][field] and candidate[field] and matches[0][field] != candidate[field]
+                    for field in ("cid", "place_id")
+                )):
+                    conflicts += 1
+                    continue
+                if matches:
+                    existing = matches[0]
+                    candidate["identity_hash"] = existing["identity_hash"]
+                    candidate["identity_type"] = existing["identity_type"]
             if existing:
-                previously_known += 1
+                if existing["id"] not in seen_ids:
+                    previously_known += 1
             else:
                 new_candidates += 1
             best_rank = min(
@@ -244,13 +293,16 @@ def capture_completed_scan(scan_id: int) -> dict:
                 "observation_count, best_rank, qualification"
                 ") VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?) "
                 "ON CONFLICT(identity_hash) DO UPDATE SET "
-                "last_seen_at = excluded.last_seen_at, "
+                "first_seen_at = MIN(commercial_prospects.first_seen_at, excluded.first_seen_at), "
+                "last_seen_at = MAX(commercial_prospects.last_seen_at, excluded.last_seen_at), "
+                "cid = COALESCE(commercial_prospects.cid, excluded.cid), "
+                "place_id = COALESCE(commercial_prospects.place_id, excluded.place_id), "
                 "best_rank = CASE WHEN commercial_prospects.best_rank IS NULL "
                 "THEN excluded.best_rank WHEN excluded.best_rank IS NULL "
                 "THEN commercial_prospects.best_rank ELSE MIN(commercial_prospects.best_rank, excluded.best_rank) END, "
                 "export_eligible = MAX(commercial_prospects.export_eligible, excluded.export_eligible), "
-                "phone = COALESCE(excluded.phone, commercial_prospects.phone), "
-                "website = COALESCE(excluded.website, commercial_prospects.website), "
+                "phone = COALESCE(commercial_prospects.phone, excluded.phone), "
+                "website = COALESCE(commercial_prospects.website, excluded.website), "
                 "address = COALESCE(commercial_prospects.address, excluded.address), "
                 "category = COALESCE(commercial_prospects.category, excluded.category), "
                 "lat = COALESCE(commercial_prospects.lat, excluded.lat), "
@@ -281,6 +333,7 @@ def capture_completed_scan(scan_id: int) -> dict:
                 "SELECT id FROM commercial_prospects WHERE identity_hash = ?",
                 (candidate["identity_hash"],),
             ).fetchone()
+            seen_ids.add(prospect["id"])
             for point_row, point_col, result_rank, provider_position in candidate["observations"]:
                 inserted = connection.execute(
                     "INSERT OR IGNORE INTO commercial_prospect_observations ("
@@ -325,9 +378,15 @@ def capture_completed_scan(scan_id: int) -> dict:
                     prospect["id"],
                 ),
             )
+        if provider == "dataforseo_live":
+            connection.execute(
+                "INSERT OR IGNORE INTO live_prospecting_captures (scan_id, raw_count, captured_at) "
+                "VALUES (?, ?, ?)", (scan_id, raw_count, db.now()),
+            )
         return {
             "captured": captured,
-            "unique_candidates": len(grouped),
+            "unique_candidates": len(seen_ids),
+            "identity_conflicts": conflicts,
             "new_candidates": new_candidates,
             "previously_known": previously_known,
             "data_mode": data_mode,
@@ -342,6 +401,11 @@ def list_prospects(
     provider: str | None = None,
     export_eligible: bool | None = None,
     limit: int = 200,
+    category: str | None = None,
+    scan_id: int | None = None,
+    keyword: str | None = None,
+    contact: str | None = None,
+    summary: dict | None = None,
 ) -> list[dict]:
     clauses = []
     parameters: list[object] = []
@@ -358,8 +422,50 @@ def list_prospects(
     if export_eligible is not None:
         clauses.append("p.export_eligible = ?")
         parameters.append(int(export_eligible))
+    if category:
+        clauses.append("p.category = ? COLLATE NOCASE")
+        parameters.append(category)
+    if scan_id is not None or keyword:
+        conditions = ["obs.prospect_id = p.id"]
+        if scan_id is not None:
+            conditions.append("obs.scan_id = ?")
+            parameters.append(scan_id)
+        if keyword:
+            conditions.append("obs.keyword = ? COLLATE NOCASE")
+            parameters.append(keyword)
+        clauses.append("EXISTS (SELECT 1 FROM commercial_prospect_observations obs WHERE "
+                       + " AND ".join(conditions) + ")")
+    if contact in {"mobile", "landline"}:
+        clauses.append("prospect_phone_type(p.phone) = ?")
+        parameters.append(contact)
+    elif contact == "phone":
+        clauses.append("p.phone IS NOT NULL AND p.phone <> ''")
+    elif contact == "website":
+        clauses.append("p.website IS NOT NULL AND p.website <> ''")
+    elif contact == "none":
+        clauses.append("COALESCE(p.phone, '') = '' AND COALESCE(p.website, '') = ''")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with db.connect() as connection:
+        connection.create_function("prospect_phone_type", 1, phone_type, deterministic=True)
+        if summary is not None:
+            totals = connection.execute(
+                "SELECT COUNT(*) AS unique_companies, "
+                "COUNT(NULLIF(p.phone, '')) AS with_phone, "
+                "COUNT(CASE WHEN prospect_phone_type(p.phone) = 'mobile' THEN 1 END) AS mobile, "
+                "COUNT(CASE WHEN prospect_phone_type(p.phone) = 'landline' THEN 1 END) AS landline, "
+                "COUNT(NULLIF(p.website, '')) AS with_website, "
+                "COUNT(CASE WHEN p.export_eligible = 1 THEN 1 END) AS export_eligible, "
+                "COALESCE(SUM(p.observation_count), 0) AS observations "
+                f"FROM commercial_prospects p {where}",
+                parameters,
+            ).fetchone()
+            summary.update(dict(totals))
+            if not prospecting_storage_approved():
+                summary["export_eligible"] = 0
+            raw = connection.execute(
+                "SELECT COALESCE(SUM(raw_count), 0) FROM live_prospecting_captures"
+            ).fetchone()[0]
+            summary["live_raw_records"] = raw
         items = [
             dict(row)
             for row in connection.execute(
@@ -374,6 +480,19 @@ def list_prospects(
             )
         ]
         _attach_provider_positions(connection, items)
+        for item in items:
+            item["phone_type"] = phone_type(item["phone"])
+            latest = connection.execute(
+                "SELECT o.scan_id, o.keyword, o.observed_at, c.captured_at "
+                "FROM commercial_prospect_observations o "
+                "LEFT JOIN live_prospecting_captures c ON c.scan_id = o.scan_id "
+                "WHERE o.prospect_id = ? AND (? IS NULL OR o.scan_id = ?) "
+                "AND (? IS NULL OR o.keyword = ? COLLATE NOCASE) "
+                "ORDER BY o.observed_at DESC, o.id DESC LIMIT 1",
+                (item["id"], scan_id, scan_id, keyword, keyword),
+            ).fetchone()
+            if latest:
+                item.update(dict(latest))
         return items
 
 
@@ -425,6 +544,7 @@ def exportable_prospects() -> list[dict]:
         ]
         _attach_provider_positions(connection, items)
         for item in items:
+            item["phone_type"] = phone_type(item["phone"])
             item["best_rank_in_any_point"] = item["best_rank"]
         return items
 
@@ -472,3 +592,42 @@ def exportable_leads() -> list[dict]:
                 "AND marketing_consent = 1 ORDER BY created_at DESC"
             )
         ]
+
+
+def live_depth_configuration() -> dict:
+    with db.connect() as connection:
+        row = connection.execute(
+            "SELECT depth, operator_id, changed_at FROM live_prospecting_depth_changes ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    return dict(row) if row else {"depth": 20, "operator_id": None, "changed_at": None}
+
+
+def set_live_depth(depth: int, operator_id: str) -> dict:
+    changed_at = db.now()
+    with db.connect() as connection:
+        connection.execute(
+            "INSERT INTO live_prospecting_depth_changes (depth, operator_id, changed_at) VALUES (?, ?, ?)",
+            (depth, operator_id, changed_at),
+        )
+    return {"depth": depth, "operator_id": operator_id, "changed_at": changed_at}
+
+
+def phone_type(value: str | None) -> str | None:
+    if not value:
+        return None
+    digits = re.sub(r"\D", "", value)
+    if value.strip().startswith("+") and not value.strip().startswith("+55"):
+        return "other"
+    if digits.startswith("55") and len(digits) in (12, 13):
+        digits = digits[2:]
+    if len(digits) == 11 and digits[2] == "9":
+        return "mobile"
+    if len(digits) == 10 and digits[2] in "2345":
+        return "landline"
+    return "other"
+
+
+def prospecting_coordinates_approved() -> bool:
+    return os.environ.get("ZURI_GOOGLE_COORDINATE_STORAGE_APPROVED", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }

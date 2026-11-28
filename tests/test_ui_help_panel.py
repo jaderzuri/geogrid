@@ -854,3 +854,42 @@ def test_unavailable_map_blocks_manual_print(help_page):
     """)
     expect(help_page.locator("#mapTileStatus")).to_have_text("Falha de cartografia simulada")
     assert help_page.evaluate("window.printed === undefined")
+
+
+def test_live_changed_parameters_require_verified_discard(help_page, monkeypatch):
+    monkeypatch.setenv("GEOGRID_FETCHER", "dataforseo")
+    key = "0ec6f76e-a0c9-449b-9de4-7fce92d81bc4"
+    base = "/api/commercial/admin/live-scans"
+    calls = []
+    deny = True
+
+    def handle(route):
+        request = route.request
+        calls.append(request.method)
+        if deny:
+            route.fulfill(status=401, json={"detail": "Invalid session"})
+        else:
+            route.fulfill(json={"status": "absent" if request.method == "GET" else "discarded", "scan_ids": []})
+
+    help_page.route(f"**{base}/{key}", handle)
+    help_page.route(f"**{base}", lambda route: route.fulfill(status=409, json={"detail": "fixture"}))
+    help_page.reload(wait_until="domcontentloaded")
+    help_page.evaluate("""key => {
+        // The fixture origin is HTTP. The operator panel uses HTTPS.
+        crypto.randomUUID ??= () => '4ab71769-2da9-4dbc-ac03-6f7133a88a0c';
+        S.business = {id: 1};
+        S.center = [-23.5, -46.6];
+        document.querySelector('#keywords').value = 'nova palavra';
+        document.querySelector('#runBtn').disabled = false;
+        sessionStorage.setItem('geogrid-manual-live-request', JSON.stringify({key, body: 'original'}));
+    }""", key)
+    help_page.locator("#runBtn").click()
+    expect(help_page.locator("#runMsg")).to_contain_text("Entre novamente")
+    assert calls == ["GET"]
+    assert help_page.evaluate("JSON.parse(sessionStorage.getItem('geogrid-manual-live-request')).key") == key
+
+    deny = False
+    help_page.locator("#runBtn").click()
+    expect(help_page.locator("#runMsg")).to_contain_text("fixture")
+    assert calls == ["GET", "GET", "DELETE"]
+    assert help_page.evaluate("JSON.parse(sessionStorage.getItem('geogrid-manual-live-request')).key") != key
