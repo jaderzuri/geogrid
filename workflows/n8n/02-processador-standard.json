@@ -16,7 +16,10 @@
       "name": "Run Every Minute",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [200, 320]
+      "position": [
+        200,
+        320
+      ]
     },
     {
       "parameters": {
@@ -30,7 +33,10 @@
       "name": "Atomically Claim One Request",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
-      "position": [440, 320],
+      "position": [
+        440,
+        320
+      ],
       "credentials": {
         "postgres": {
           "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
@@ -41,13 +47,16 @@
     {
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "const { URL } = require('url');\nconst r = $json;\nlet placeId = null;\nif (r.google_maps_url) {\n  let url;\n  try { url = new URL(r.google_maps_url); } catch { throw new Error('P02:INVALID_PLACE_ID'); }\n  placeId = url.searchParams.get('query_place_id') || url.searchParams.get('place_id');\n  if (!placeId) {\n    const match = r.google_maps_url.match(/!1s(ChIJ[A-Za-z0-9_-]+)/);\n    if (match) placeId = match[1];\n  }\n}\nreturn { json: { ...r, place_id: placeId || null } };"
+        "jsCode": "const r = $json;\n\n// Pesquisas manuais nao dependem do Google Place ID.\nif (r.manual_batch_id != null) {\n    if (r.manual_business_id == null) {\n        throw new Error('P02:INVALID_PLACE_ID');\n    }\n\n    return {\n        json: {\n            ...r,\n            place_id: null\n        }\n    };\n}\n\nlet placeId = null;\n\nif (r.google_maps_url) {\n    const raw = String(r.google_maps_url);\n\n    if (!/^https?:\\/\\//i.test(raw)) {\n        throw new Error('P02:INVALID_PLACE_ID');\n    }\n\n    const query = raw.match(\n        /[?&](?:query_place_id|place_id)=([^&#]+)/\n    );\n\n    if (query) {\n        try {\n            placeId = decodeURIComponent(query[1]);\n        } catch {\n            throw new Error('P02:INVALID_PLACE_ID');\n        }\n    }\n\n    if (!placeId) {\n        const match = raw.match(\n            /!1s(ChIJ[A-Za-z0-9_-]+)/\n        );\n\n        if (match) placeId = match[1];\n    }\n}\n\nreturn {\n    json: {\n        ...r,\n        place_id: placeId || null\n    }\n};"
       },
       "id": "e9c3df66-a9f0-477c-9d79-b7c6844197c7",
       "name": "Extract Exact Google Place ID",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [700, 320],
+      "position": [
+        700,
+        320
+      ],
       "onError": "continueErrorOutput"
     },
     {
@@ -79,7 +88,10 @@
       "name": "Has Verifiable Place ID",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [940, 320]
+      "position": [
+        940,
+        320
+      ]
     },
     {
       "parameters": {
@@ -90,7 +102,10 @@
       "name": "Classify Processor Failure",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [2760, 720]
+      "position": [
+        2760,
+        720
+      ]
     },
     {
       "parameters": {
@@ -121,7 +136,10 @@
       "name": "Resolve Exact Place Details",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1200, 240],
+      "position": [
+        1200,
+        240
+      ],
       "credentials": {
         "httpHeaderAuth": {
           "id": "SELECT_GOOGLE_PLACES_CREDENTIAL_AFTER_IMPORT",
@@ -139,7 +157,10 @@
       "name": "Validate Resolved Business",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1460, 240],
+      "position": [
+        1460,
+        240
+      ],
       "onError": "continueErrorOutput"
     },
     {
@@ -174,7 +195,10 @@
       "name": "Register Business in Smart Grid",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1720, 240],
+      "position": [
+        1720,
+        240
+      ],
       "credentials": {
         "httpHeaderAuth": {
           "id": "SELECT_GEOGRID_BEARER_CREDENTIAL_AFTER_IMPORT",
@@ -200,7 +224,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ { external_request_id: $('Extract Exact Google Place ID').item.json.request_id, external_business_id: $('Validate Resolved Business').item.json.business_id, keyword: $('Extract Exact Google Place ID').item.json.keyword } }}",
+        "jsonBody": "={{ (() => { const r = $('Extract Exact Google Place ID').item.json; return { external_request_id: r.request_id, external_business_id: r.manual_batch_id ? 'manual-' + r.manual_business_id : $('Validate Resolved Business').item.json.business_id, keyword: r.keyword, ...(r.manual_batch_id ? {manual_claim_token: r.claim_token} : {}) }; })() }}",
         "options": {
           "response": {
             "response": {
@@ -214,7 +238,10 @@
       "name": "Create Idempotent Smart Grid Scan",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1980, 240],
+      "position": [
+        1980,
+        240
+      ],
       "credentials": {
         "httpHeaderAuth": {
           "id": "SELECT_GEOGRID_BEARER_CREDENTIAL_AFTER_IMPORT",
@@ -226,13 +253,16 @@
     {
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "const scan = $json;\nconst request = $('Extract Exact Google Place ID').item.json;\nif (!scan.scan_id || scan.grid_size !== 3 || scan.spacing_km !== 1 || scan.total !== 9 || scan.points?.length !== 9 || scan.language_code !== 'pt') throw new Error('Smart Grid returned an unexpected external scan contract');\nconst tasks = scan.points.map(p => ({ keyword: scan.keyword, location_coordinate: `${p.lat},${p.lng},14z`, language_code: 'pt', priority: 1, depth: 20, tag: `${request.request_id}:${p.row}:${p.col}` }));\nreturn { json: { request_id: request.request_id, claim_token: request.claim_token, scan_id: scan.scan_id, business_id: scan.business_id, center: scan.center, points: scan.points.map(p => ({ row: p.row, col: p.col, lat: p.lat, lng: p.lng })), tasks } };"
+        "jsCode": "const scan = $json;\nconst request = $('Extract Exact Google Place ID').item.json;\nif (!scan.scan_id || scan.grid_size !== (request.grid_size ?? 3) || scan.spacing_km !== (request.spacing_km ?? 1) || scan.total !== request.total_points || scan.points?.length !== request.total_points || scan.language_code !== 'pt') throw new Error('Smart Grid returned an unexpected external scan contract');\nconst tasks = scan.points.map(p => ({ keyword: scan.keyword, location_coordinate: `${p.lat},${p.lng},14z`, language_code: 'pt', priority: request.standard_priority ?? 1, depth: 20, tag: `${request.request_id}:${p.row}:${p.col}` }));\nreturn { json: { request_id: request.request_id, claim_token: request.claim_token, scan_id: scan.scan_id, business_id: scan.business_id, center: scan.center, points: scan.points.map(p => ({ row: p.row, col: p.col, lat: p.lat, lng: p.lng })), tasks } };"
       },
       "id": "40a9be28-aea5-4c44-880a-dab1697b06b4",
       "name": "Build Nine Standard Tasks",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [2240, 240],
+      "position": [
+        2240,
+        240
+      ],
       "onError": "continueErrorOutput"
     },
     {
@@ -247,7 +277,10 @@
       "name": "Persist Grid Before Paid Submission",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
-      "position": [2500, 240],
+      "position": [
+        2500,
+        240
+      ],
       "credentials": {
         "postgres": {
           "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
@@ -268,7 +301,10 @@
       "name": "Authorize Paid task_post Exactly Once",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
-      "position": [2760, 240],
+      "position": [
+        2760,
+        240
+      ],
       "credentials": {
         "postgres": {
           "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
@@ -300,7 +336,10 @@
       "name": "Paid DataForSEO task_post - No Automatic Retry",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [3280, 240],
+      "position": [
+        3280,
+        240
+      ],
       "credentials": {
         "httpBasicAuth": {
           "id": "SELECT_DATAFORSEO_BASIC_CREDENTIAL_AFTER_IMPORT",
@@ -319,7 +358,10 @@
       "name": "Associate and Classify task_post Response",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [3540, 240],
+      "position": [
+        3540,
+        240
+      ],
       "onError": "continueErrorOutput"
     },
     {
@@ -334,7 +376,10 @@
       "name": "Journal DataForSEO Paid Response",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
-      "position": [3520, 240],
+      "position": [
+        3520,
+        240
+      ],
       "credentials": {
         "postgres": {
           "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
@@ -355,7 +400,10 @@
       "name": "Claim Unpersisted Paid Response",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
-      "position": [440, 900],
+      "position": [
+        440,
+        900
+      ],
       "credentials": {
         "postgres": {
           "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
@@ -366,13 +414,16 @@
     {
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "const response = $json.response_body;\nconst points = $json.point_map;\nif (!response || !Array.isArray(points) || points.length !== 9) throw new Error('Journal response or point map is invalid');\nconst code = Number(response.status_code);\nconst message = typeof response.status_message === 'string' ? response.status_message : null;\nconst categories = { 401: 'authentication_error', 40100: 'authentication_error', 40104: 'authentication_error', 402: 'insufficient_balance', 40200: 'insufficient_balance', 40201: 'access_denied', 40202: 'rate_limit', 40203: 'budget_limit', 40205: 'duplicate_task_limit', 40206: 'duplicate_task_limit', 40209: 'rate_limit', 40210: 'insufficient_balance', 40000: 'request_error', 40001: 'request_error', 40006: 'request_error', 50000: 'technical_error', 50301: 'technical_error', 50401: 'technical_error', 50402: 'technical_error' };\nconst tasks = Array.isArray(response.tasks) ? response.tasks : [];\nlet mapped;\nif (code !== 20000 && tasks.length === 0) mapped = points.map(p => ({ row: p.row, col: p.col, task_id: null, status_code: code || null, status_message: message, cost: null, error_category: categories[code] || 'technical_error', error_message: message || 'DataForSEO rejected task_post' }));\nelse {\n  const byTag = new Map(tasks.map(t => [t.data?.tag || t.tag, t]).filter(([tag]) => tag));\n  mapped = points.map(p => {\n    const task = byTag.get(p.tag);\n    if (!task) return { row: p.row, col: p.col, task_id: null, status_code: null, status_message: 'Response could not be reliably associated with a grid point', cost: null, error_category: 'technical_error', error_message: 'Missing task tag; manual reconciliation required' };\n    const taskCode = Number(task.status_code);\n    return { row: p.row, col: p.col, task_id: task.id || null, status_code: Number.isFinite(taskCode) ? taskCode : null, status_message: task.status_message || message, cost: task.cost == null ? null : Number(task.cost), error_category: categories[taskCode] || (task.id ? null : 'technical_error'), error_message: task.id ? null : (task.status_message || message || 'No DataForSEO task ID returned') };\n  });\n}\nconst costsKnown = mapped.every(t => Number.isFinite(t.cost) && t.cost >= 0);\nconst totalKnown = response.cost != null && Number.isFinite(Number(response.cost)) && Number(response.cost) >= 0;\nreturn { json: { request_id: $json.request_id, claim_token: $json.authorization_claim_token, recovery_token: $json.recovery_token, task_results: mapped, total_cost_usd: totalKnown ? Number(response.cost) : costsKnown ? mapped.reduce((sum, t) => sum + t.cost, 0) : null } };"
+        "jsCode": "const response = $json.response_body;\nconst points = $json.point_map;\nif (!response || !Array.isArray(points) || points.length < 9 || points.length > 169) throw new Error('Journal response or point map is invalid');\nconst code = Number(response.status_code);\nconst message = typeof response.status_message === 'string' ? response.status_message : null;\nconst categories = { 401: 'authentication_error', 40100: 'authentication_error', 40104: 'authentication_error', 402: 'insufficient_balance', 40200: 'insufficient_balance', 40201: 'access_denied', 40202: 'rate_limit', 40203: 'budget_limit', 40205: 'duplicate_task_limit', 40206: 'duplicate_task_limit', 40209: 'rate_limit', 40210: 'insufficient_balance', 40000: 'request_error', 40001: 'request_error', 40006: 'request_error', 50000: 'technical_error', 50301: 'technical_error', 50401: 'technical_error', 50402: 'technical_error' };\nconst tasks = Array.isArray(response.tasks) ? response.tasks : [];\nlet mapped;\nif (code !== 20000 && tasks.length === 0) mapped = points.map(p => ({ row: p.row, col: p.col, task_id: null, status_code: code || null, status_message: message, cost: null, error_category: categories[code] || 'technical_error', error_message: message || 'DataForSEO rejected task_post' }));\nelse {\n  const byTag = new Map(tasks.map(t => [t.data?.tag || t.tag, t]).filter(([tag]) => tag));\n  mapped = points.map(p => {\n    const task = byTag.get(p.tag);\n    if (!task) return { row: p.row, col: p.col, task_id: null, status_code: null, status_message: 'Response could not be reliably associated with a grid point', cost: null, error_category: 'technical_error', error_message: 'Missing task tag; manual reconciliation required' };\n    const taskCode = Number(task.status_code);\n    return { row: p.row, col: p.col, task_id: task.id || null, status_code: Number.isFinite(taskCode) ? taskCode : null, status_message: task.status_message || message, cost: task.cost == null ? null : Number(task.cost), error_category: categories[taskCode] || (task.id ? null : 'technical_error'), error_message: task.id ? null : (task.status_message || message || 'No DataForSEO task ID returned') };\n  });\n}\nconst costsKnown = mapped.every(t => Number.isFinite(t.cost) && t.cost >= 0);\nconst totalKnown = response.cost != null && Number.isFinite(Number(response.cost)) && Number(response.cost) >= 0;\nreturn { json: { request_id: $json.request_id, claim_token: $json.authorization_claim_token, recovery_token: $json.recovery_token, task_results: mapped, total_cost_usd: totalKnown ? Number(response.cost) : costsKnown ? mapped.reduce((sum, t) => sum + t.cost, 0) : null } };"
       },
       "id": "p03-map-paid-response",
       "name": "Reconstruct Journaled DataForSEO Response",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [700, 900],
+      "position": [
+        700,
+        900
+      ],
       "onError": "continueErrorOutput"
     },
     {
@@ -387,7 +438,10 @@
       "name": "Persist Recovered DataForSEO IDs and Cost",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
-      "position": [940, 900],
+      "position": [
+        940,
+        900
+      ],
       "credentials": {
         "postgres": {
           "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
@@ -407,7 +461,10 @@
       "name": "Mark Paid Response Journal Recovered",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
-      "position": [1180, 900],
+      "position": [
+        1180,
+        900
+      ],
       "credentials": {
         "postgres": {
           "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
@@ -427,7 +484,10 @@
       "name": "Log Recovered Submission Outcomes",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
-      "position": [1180, 1040],
+      "position": [
+        1180,
+        1040
+      ],
       "credentials": {
         "postgres": {
           "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
@@ -447,7 +507,10 @@
       "name": "Mark Normally Persisted Paid Response",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
-      "position": [4240, 360],
+      "position": [
+        4240,
+        360
+      ],
       "credentials": {
         "postgres": {
           "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
@@ -467,7 +530,10 @@
       "name": "Persist DataForSEO IDs and Cost",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
-      "position": [3800, 240],
+      "position": [
+        3800,
+        240
+      ],
       "credentials": {
         "postgres": {
           "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
@@ -488,7 +554,10 @@
       "name": "Log Persisted Submission Outcomes",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
-      "position": [4040, 360],
+      "position": [
+        4040,
+        360
+      ],
       "credentials": {
         "postgres": {
           "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
@@ -509,7 +578,10 @@
       "name": "Record Processor Failure",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
-      "position": [3800, 520],
+      "position": [
+        3800,
+        520
+      ],
       "credentials": {
         "postgres": {
           "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
@@ -518,107 +590,153 @@
       }
     },
     {
-        "parameters": {
-          "mode": "runOnceForEachItem",
-          "jsCode": "const outcome = $('Associate and Classify task_post Response').item.json;\nconst build = $('Build Nine Standard Tasks').item.json;\nconst coords = new Map(build.points.map(p => [`${p.row}:${p.col}`, p]));\nconst points = outcome.task_results.filter(t => !t.task_id && Number.isInteger(t.status_code) && ((t.status_code >= 40000 && t.status_code < 50000) || [401, 402].includes(t.status_code))).map(t => { const p = coords.get(`${t.row}:${t.col}`); return { row: t.row, col: t.col, lat: p.lat, lng: p.lng, status: 'error', results: [], error: t.error_message || t.status_message || 'DataForSEO rejected the task', error_category: t.error_category || 'technical_error', api_status_code: t.status_code, api_status_message: t.status_message }; });\nreturn { json: { request_id: outcome.request_id, scan_id: build.scan_id, points, point_cells: points.map(p => ({ row_index: p.row, col_index: p.col })) } };"
-        },
-        "id": "01b15780-89f2-4a1f-b021-76e44a89bb97",
-        "name": "Build Failed Submission Point Callbacks",
-        "type": "n8n-nodes-base.code",
-        "typeVersion": 2,
-        "position": [3540, 240],
-        "onError": "continueErrorOutput"
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const outcome = $('Associate and Classify task_post Response').item.json;\nconst build = $('Build Nine Standard Tasks').item.json;\nconst coords = new Map(build.points.map(p => [`${p.row}:${p.col}`, p]));\nconst points = outcome.task_results.filter(t => !t.task_id && Number.isInteger(t.status_code) && ((t.status_code >= 40000 && t.status_code < 50000) || [401, 402].includes(t.status_code))).map(t => { const p = coords.get(`${t.row}:${t.col}`); return { row: t.row, col: t.col, lat: p.lat, lng: p.lng, status: 'error', results: [], error: t.error_message || t.status_message || 'DataForSEO rejected the task', error_category: t.error_category || 'technical_error', api_status_code: t.status_code, api_status_message: t.status_message }; });\nreturn { json: { request_id: outcome.request_id, scan_id: build.scan_id, points, point_cells: points.map(p => ({ row_index: p.row, col_index: p.col })) } };"
+      },
+      "id": "01b15780-89f2-4a1f-b021-76e44a89bb97",
+      "name": "Build Failed Submission Point Callbacks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3540,
+        240
+      ],
+      "onError": "continueErrorOutput"
     },
     {
-        "parameters": {
-          "conditions": {
-            "options": {
-              "caseSensitive": true,
-              "leftValue": "",
-              "typeValidation": "strict",
-              "version": 2
-            },
-            "conditions": [
-              {
-                "id": "has-failed-points",
-                "leftValue": "={{ $json.points.length }}",
-                "rightValue": 0,
-                "operator": {
-                  "type": "number",
-                  "operation": "gt"
-                }
-              }
-            ],
-            "combinator": "and"
-          },
-          "options": {}
-        },
-        "id": "6a651251-2206-4d0d-b5fa-47e8f213df02",
-        "name": "Any Failed Submission Points?",
-        "type": "n8n-nodes-base.if",
-        "typeVersion": 2.2,
-        "position": [3780, 240]
-    },
-    {
-        "parameters": {
-          "method": "POST",
-          "url": "={{ 'http://smart-grid:8000/api/external/scans/' + encodeURIComponent($json.scan_id) + '/points' }}",
-          "authentication": "genericCredentialType",
-          "genericAuthType": "httpHeaderAuth",
-          "sendHeaders": true,
-          "headerParameters": {
-            "parameters": [
-              {
-                "name": "X-GeoGrid-Client-ID",
-                "value": "t2s-landing"
-              }
-            ]
-          },
-          "sendBody": true,
-          "specifyBody": "json",
-          "jsonBody": "={{ { points: $json.points } }}",
+      "parameters": {
+        "conditions": {
           "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-failed-points",
+              "leftValue": "={{ $json.points.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6a651251-2206-4d0d-b5fa-47e8f213df02",
+      "name": "Any Failed Submission Points?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3780,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://smart-grid:8000/api/external/scans/' + encodeURIComponent($json.scan_id) + '/points' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-GeoGrid-Client-ID",
+              "value": "t2s-landing"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { points: $json.points } }}",
+        "options": {
+          "response": {
             "response": {
-              "response": {
-                "responseFormat": "json"
-              }
-            },
-            "timeout": 15000
-          }
-        },
-        "id": "174cb6f2-9548-4239-8c63-06f3a5f25449",
-        "name": "Report Failed Submission Points",
-        "type": "n8n-nodes-base.httpRequest",
-        "typeVersion": 4.2,
-        "position": [4020, 160],
-        "credentials": {
-          "httpHeaderAuth": {
-            "id": "SELECT_GEOGRID_BEARER_CREDENTIAL_AFTER_IMPORT",
-            "name": "Smart Grid External API Bearer (configure after import)"
-          }
-        },
-        "onError": "continueErrorOutput"
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "id": "174cb6f2-9548-4239-8c63-06f3a5f25449",
+      "name": "Report Failed Submission Points",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4020,
+        160
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SELECT_GEOGRID_BEARER_CREDENTIAL_AFTER_IMPORT",
+          "name": "Smart Grid External API Bearer (configure after import)"
+        }
+      },
+      "onError": "continueErrorOutput"
     },
     {
-        "parameters": {
-          "operation": "executeQuery",
-          "query": "SELECT geogrid_mark_failed_points_reported($1::uuid,$2::jsonb) AS imported;",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT geogrid_mark_failed_points_reported($1::uuid,$2::jsonb) AS imported;",
+        "options": {
+          "queryReplacement": "={{ [$('Build Failed Submission Point Callbacks').item.json.request_id, JSON.stringify($('Build Failed Submission Point Callbacks').item.json.point_cells)] }}"
+        }
+      },
+      "id": "c1ac6ad5-a5c4-48b1-bdfa-3357690ab8bc",
+      "name": "Record Failed Point Callback Delivery",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        4280,
+        160
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
+          "name": "GeoGrid Queue PostgreSQL (configure after import)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
           "options": {
-            "queryReplacement": "={{ [$('Build Failed Submission Point Callbacks').item.json.request_id, JSON.stringify($('Build Failed Submission Point Callbacks').item.json.point_cells)] }}"
-          }
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-manual-business",
+              "leftValue": "={{ $json.manual_batch_id != null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
         },
-        "id": "c1ac6ad5-a5c4-48b1-bdfa-3357690ab8bc",
-        "name": "Record Failed Point Callback Delivery",
-        "type": "n8n-nodes-base.postgres",
-        "typeVersion": 2.6,
-        "position": [4280, 160],
-        "credentials": {
-          "postgres": {
-            "id": "SELECT_POSTGRES_CREDENTIAL_AFTER_IMPORT",
-            "name": "GeoGrid Queue PostgreSQL (configure after import)"
-          }
-        },
-        "onError": "continueErrorOutput"
+        "options": {}
+      },
+      "id": "04481d42-c5ce-45a7-9ac8-016b087705e1",
+      "name": "Is Manual Standard Request",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        710,
+        140
+      ]
     }
   ],
   "connections": {
@@ -653,7 +771,7 @@
       "main": [
         [
           {
-            "node": "Has Verifiable Place ID",
+            "node": "Is Manual Standard Request",
             "type": "main",
             "index": 0
           }
@@ -1022,6 +1140,24 @@
         [
           {
             "node": "Record Processor Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Manual Standard Request": {
+      "main": [
+        [
+          {
+            "node": "Create Idempotent Smart Grid Scan",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has Verifiable Place ID",
             "type": "main",
             "index": 0
           }
