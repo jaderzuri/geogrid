@@ -72,3 +72,42 @@ def test_live_capture_reprocess_dedup_top20_and_permissions(tmp_path, monkeypatc
                 WHERE lead_id IS NULL AND diagnostic_id IS NULL AND result_rank = 22
             """).fetchone()[0] == 9
         assert len(prospecting.exportable_prospects()) == 1
+
+
+def test_prospect_observations_and_positions_follow_scan_and_keyword_filters(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "prospect-scopes.db")
+    monkeypatch.setenv("ZURI_PROSPECTING_DATA_USE_APPROVED", "true")
+    db.init_db()
+    business = db.upsert_business({"name": "Alvo", "cid": "900", "lat": -23.5, "lng": -46.6})
+    points = make_grid(-23.5, -46.6, 3, 1)
+    scans = []
+    for keyword, positions in (("padaria", [4]), ("café", [2, 7])):
+        scan = db.create_scan(business, keyword, 3, 1, -23.5, -46.6)
+        db.set_scan_result_provider(scan, "dataforseo_live", live_depth=20)
+        for point, position in zip(points, positions):
+            results = [{"name": "Outro resultado"}] * (position - 1)
+            results.append({"name": "Concorrente", "cid": "901", "position": position})
+            db.save_point(scan, point, None, "ok", results, None)
+        db.finish_scan(scan, "done", None, None)
+        prospecting.capture_completed_scan(scan)
+        scans.append(scan)
+
+    summary = {}
+    item, = prospecting.list_prospects(scan_id=scans[0], summary=summary)
+    assert item["scan_id"] == scans[0] and item["keyword"] == "padaria"
+    assert item["observation_count"] == summary["observations"] == 1
+    assert item["best_rank"] == 4
+    assert item["record_status"] == "new"
+    assert json.loads(item["provider_positions_by_point"]) == [
+        {"point_row": 0, "point_col": 0, "position": 4},
+    ]
+    assert summary["live_raw_records"] == 3
+    assert prospecting.list_prospects(scan_id=scans[0], keyword="café") == []
+    other, = prospecting.list_prospects(keyword="CAFé")
+    assert other["scan_id"] == scans[1] and other["observation_count"] == 2
+    assert [point["position"] for point in json.loads(other["provider_positions_by_point"])] == [2, 7]
+    global_item, = prospecting.list_prospects()
+    assert global_item["observation_count"] == 3
+    assert len(json.loads(global_item["provider_positions_by_point"])) == 3

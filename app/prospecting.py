@@ -394,6 +394,18 @@ def capture_completed_scan(scan_id: int) -> dict:
         }
 
 
+def _observation_scope(scan_id: int | None, keyword: str | None) -> tuple[str, list]:
+    clauses = []
+    parameters = []
+    if scan_id is not None:
+        clauses.append("obs.scan_id = ?")
+        parameters.append(scan_id)
+    if keyword:
+        clauses.append("obs.keyword = ? COLLATE NOCASE")
+        parameters.append(keyword)
+    return "".join(f" AND {clause}" for clause in clauses), parameters
+
+
 def list_prospects(
     *,
     query: str = "",
@@ -425,16 +437,6 @@ def list_prospects(
     if category:
         clauses.append("p.category = ? COLLATE NOCASE")
         parameters.append(category)
-    if scan_id is not None or keyword:
-        conditions = ["obs.prospect_id = p.id"]
-        if scan_id is not None:
-            conditions.append("obs.scan_id = ?")
-            parameters.append(scan_id)
-        if keyword:
-            conditions.append("obs.keyword = ? COLLATE NOCASE")
-            parameters.append(keyword)
-        clauses.append("EXISTS (SELECT 1 FROM commercial_prospect_observations obs WHERE "
-                       + " AND ".join(conditions) + ")")
     if contact in {"mobile", "landline"}:
         clauses.append("prospect_phone_type(p.phone) = ?")
         parameters.append(contact)
@@ -444,20 +446,28 @@ def list_prospects(
         clauses.append("p.website IS NOT NULL AND p.website <> ''")
     elif contact == "none":
         clauses.append("COALESCE(p.phone, '') = '' AND COALESCE(p.website, '') = ''")
+    scope, observation_parameters = _observation_scope(scan_id, keyword)
+    observation_counts = (
+        "WITH observation_counts AS (SELECT obs.prospect_id, COUNT(*) AS observation_count, "
+        "COUNT(DISTINCT obs.diagnostic_id) AS diagnostics_seen, MIN(obs.result_rank) AS best_rank "
+        "FROM commercial_prospect_observations obs WHERE 1 = 1"
+        f"{scope} GROUP BY obs.prospect_id) "
+    )
+    join_type = "JOIN" if scope else "LEFT JOIN"
+    prospects = f"FROM commercial_prospects p {join_type} observation_counts counts ON counts.prospect_id = p.id"
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with db.connect() as connection:
         connection.create_function("prospect_phone_type", 1, phone_type, deterministic=True)
         if summary is not None:
             totals = connection.execute(
-                "SELECT COUNT(*) AS unique_companies, "
+                observation_counts + "SELECT COUNT(*) AS unique_companies, "
                 "COUNT(NULLIF(p.phone, '')) AS with_phone, "
                 "COUNT(CASE WHEN prospect_phone_type(p.phone) = 'mobile' THEN 1 END) AS mobile, "
                 "COUNT(CASE WHEN prospect_phone_type(p.phone) = 'landline' THEN 1 END) AS landline, "
                 "COUNT(NULLIF(p.website, '')) AS with_website, "
                 "COUNT(CASE WHEN p.export_eligible = 1 THEN 1 END) AS export_eligible, "
-                "COALESCE(SUM(p.observation_count), 0) AS observations "
-                f"FROM commercial_prospects p {where}",
-                parameters,
+                f"COALESCE(SUM(counts.observation_count), 0) AS observations {prospects} {where}",
+                (*observation_parameters, *parameters),
             ).fetchone()
             summary.update(dict(totals))
             if not prospecting_storage_approved():
@@ -469,30 +479,35 @@ def list_prospects(
         items = [
             dict(row)
             for row in connection.execute(
-                "SELECT p.*, COUNT(DISTINCT o.diagnostic_id) AS diagnostics_seen, "
-                "(SELECT latest.record_status FROM commercial_prospect_observations latest "
-                "WHERE latest.prospect_id = p.id "
-                "ORDER BY latest.observed_at DESC, latest.id DESC LIMIT 1) AS record_status "
-                "FROM commercial_prospects p LEFT JOIN commercial_prospect_observations o "
-                f"ON o.prospect_id = p.id {where} "
-                "GROUP BY p.id ORDER BY p.last_seen_at DESC, p.id DESC LIMIT ?",
-                (*parameters, limit),
+                observation_counts
+                + "SELECT p.*, COALESCE(counts.diagnostics_seen, 0) AS diagnostics_seen, "
+                "COALESCE(counts.observation_count, 0) AS scoped_observation_count, "
+                f"counts.best_rank AS scoped_best_rank {prospects} {where} "
+                "ORDER BY p.last_seen_at DESC, p.id DESC LIMIT ?",
+                (*observation_parameters, *parameters, limit),
             )
         ]
-        _attach_provider_positions(connection, items)
+        _attach_provider_positions(connection, items, scan_id=scan_id, keyword=keyword)
         for item in items:
             item["phone_type"] = phone_type(item["phone"])
+            observation_count = item.pop("scoped_observation_count")
+            best_rank = item.pop("scoped_best_rank")
+            if scope:
+                item["observation_count"] = observation_count
+                item["best_rank"] = best_rank
             latest = connection.execute(
-                "SELECT o.scan_id, o.keyword, o.observed_at, c.captured_at "
-                "FROM commercial_prospect_observations o "
-                "LEFT JOIN live_prospecting_captures c ON c.scan_id = o.scan_id "
-                "WHERE o.prospect_id = ? AND (? IS NULL OR o.scan_id = ?) "
-                "AND (? IS NULL OR o.keyword = ? COLLATE NOCASE) "
-                "ORDER BY o.observed_at DESC, o.id DESC LIMIT 1",
-                (item["id"], scan_id, scan_id, keyword, keyword),
+                "SELECT obs.scan_id, obs.keyword, obs.observed_at, obs.record_status, c.captured_at "
+                "FROM commercial_prospect_observations obs "
+                "LEFT JOIN live_prospecting_captures c ON c.scan_id = obs.scan_id "
+                f"WHERE obs.prospect_id = ?{scope} "
+                "ORDER BY obs.observed_at DESC, obs.id DESC LIMIT 1",
+                (item["id"], *observation_parameters),
             ).fetchone()
+            item["record_status"] = None
             if latest:
                 item.update(dict(latest))
+                if scope:
+                    item["last_seen_at"] = latest["observed_at"]
         return items
 
 
@@ -549,20 +564,23 @@ def exportable_prospects() -> list[dict]:
         return items
 
 
-def _attach_provider_positions(connection, items: list[dict]) -> None:
+def _attach_provider_positions(
+    connection, items: list[dict], *, scan_id: int | None = None, keyword: str | None = None,
+) -> None:
     if not items:
         return
     by_id = {item["id"]: item for item in items}
     ids = list(by_id)
+    scope, parameters = _observation_scope(scan_id, keyword)
     for offset in range(0, len(ids), 500):
         batch = ids[offset : offset + 500]
         placeholders = ",".join("?" for _ in batch)
         observations = connection.execute(
             "SELECT prospect_id, point_row, point_col, provider_position "
-            "FROM commercial_prospect_observations "
-            f"WHERE prospect_id IN ({placeholders}) AND provider_position IS NOT NULL "
+            "FROM commercial_prospect_observations obs "
+            f"WHERE prospect_id IN ({placeholders}) AND provider_position IS NOT NULL{scope} "
             "ORDER BY point_row, point_col, id",
-            batch,
+            (*batch, *parameters),
         )
         positions: dict[int, list[dict[str, int]]] = {}
         for observation in observations:
@@ -573,8 +591,8 @@ def _attach_provider_positions(connection, items: list[dict]) -> None:
                     "position": observation["provider_position"],
                 }
             )
-        for prospect_id, item in by_id.items():
-            item["provider_positions_by_point"] = json.dumps(
+        for prospect_id in batch:
+            by_id[prospect_id]["provider_positions_by_point"] = json.dumps(
                 positions.get(prospect_id, []),
                 ensure_ascii=False,
                 separators=(",", ":"),

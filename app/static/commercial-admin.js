@@ -116,7 +116,7 @@ function renderTable(items) {
       ["Melhor ordem de resultado em um ponto", "best_rank"],
       ["Posições originais por ponto (JSON)", "provider_positions_by_point"],
       ["Cadastro", "record_status"],
-      ["Qualificação", "qualification"],
+      ["Qualificação geral", "qualification"],
       ["Exportável", "export_eligible"],
       ["Última ocorrência", "last_seen_at"],
     ];
