@@ -17,6 +17,7 @@ from html import escape
 from functools import partial
 from pathlib import Path
 from uuid import UUID
+from typing import Literal
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
@@ -606,6 +607,23 @@ def remove_scan(
     }
 
 
+@app.get("/api/commercial/admin/scans/{scan_id}/pdf")
+async def operator_scan_pdf(
+    scan_id: int,
+    request: Request,
+    mode: Literal["basic", "advanced"] = "basic",
+    orientation: Literal["portrait", "landscape"] = "portrait",
+):
+    from .server_reports import professional_pdf
+
+    _require_secure_admin_request(request)
+    _require_admin_session(request)
+    scan = await asyncio.to_thread(db.get_scan, scan_id)
+    if not scan:
+        raise HTTPException(404, "Pesquisa não encontrada.")
+    return await professional_pdf([scan], mode=mode, orientation=orientation)
+
+
 # --------------------------------------------------
 # GeoGrid ZURI - scan analysis
 # --------------------------------------------------
@@ -640,6 +658,15 @@ def scan_analysis(
             detail="scan not found",
         )
 
+    return analyze_stored_scan(scan, category, related_category)
+
+
+def analyze_stored_scan(
+    scan: dict,
+    category: list[str] | None = None,
+    related_category: list[str] | None = None,
+) -> dict:
+    scan_id = scan["id"]
     scan_points = scan.get("points") or []
     target = {
         "business_cid": scan.get("business_cid"),
