@@ -102,17 +102,21 @@ function renderTable(items) {
     : [
       ["Empresa candidata", "name"],
       ["Telefone", "phone"],
+      ["Tipo de telefone", "phone_type"],
       ["Website", "website"],
       ["CID", "cid"],
       ["Place ID", "place_id"],
       ["Endereço", "address"],
       ["Categoria", "category"],
       ["Fonte", "source_provider"],
+      ["Pesquisa", "scan_id"],
+      ["Palavra-chave", "keyword"],
+      ["Captura", "captured_at"],
       ["Observações", "observation_count"],
       ["Melhor ordem de resultado em um ponto", "best_rank"],
       ["Posições originais por ponto (JSON)", "provider_positions_by_point"],
       ["Cadastro", "record_status"],
-      ["Qualificação", "qualification"],
+      ["Qualificação geral", "qualification"],
       ["Exportável", "export_eligible"],
       ["Última ocorrência", "last_seen_at"],
     ];
@@ -130,6 +134,7 @@ function renderTable(items) {
     const row = document.createElement("tr");
     for (const [, key] of columns) {
       let value = item[key];
+      if (key === "phone_type") value = { mobile: "Celular", landline: "Fixo", other: "Tipo não classificado" }[value];
       if (key === "marketing_consent" || key === "export_eligible") {
         value = value ? "Sim" : "Não";
       }
@@ -157,10 +162,20 @@ async function loadRecords() {
     const provider = document.getElementById("provider").value.trim();
     if (qualification) params.set("qualification", qualification);
     if (provider) params.set("provider", provider);
+    for (const key of ["category", "scan_id", "keyword", "contact"]) {
+      const value = document.getElementById(`candidate-${key.replace("_", "-")}`).value.trim();
+      if (value) params.set(key, value);
+    }
   }
   try {
     const result = await requestJson(`${endpoint}?${params}`);
     renderTable(result.items);
+    const summary = document.getElementById("candidate-summary");
+    summary.hidden = activeKind !== "prospects";
+    if (result.summary) {
+      const totals = result.summary;
+      summary.textContent = `Brutos Live (total): ${totals.live_raw_records} · Empresas únicas: ${totals.unique_companies} · Telefones: ${totals.with_phone} · Celulares: ${totals.mobile} · Fixos: ${totals.landline} · Websites: ${totals.with_website} · Exportáveis: ${totals.export_eligible}`;
+    }
     if (activeKind === "prospects" && !result.prospecting_export_enabled) {
       notice.textContent += " Exportação bloqueada até aprovação de uso da fonte.";
     }
@@ -206,6 +221,8 @@ document.querySelectorAll(".tab").forEach((tab) => {
     consentFilter.hidden = activeKind !== "leads";
     qualificationFilter.hidden = activeKind !== "prospects";
     providerFilter.hidden = activeKind !== "prospects";
+    document.getElementById("candidate-filters").hidden = activeKind !== "prospects";
+    document.getElementById("candidate-summary").hidden = true;
     exportLink.href = `/api/commercial/admin/export/${activeKind}.csv`;
     loadRecords();
   });
@@ -410,3 +427,41 @@ standardConfirm.addEventListener("click", async () => {
   }
 });
 standardRefresh.addEventListener("click", refreshStandard);
+
+const depthStatus = document.getElementById("live-depth-status");
+const depthInput = document.getElementById("live-depth");
+const depthPath = "/api/commercial/admin/prospects/live-depth";
+function showDepth(config) {
+  depthInput.value = config.depth;
+  depthStatus.textContent = config.operator_id
+    ? `Última alteração: ${config.operator_id} · ${new Date(config.changed_at).toLocaleString("pt-BR")}`
+    : "Configuração padrão de 20 resultados.";
+}
+document.getElementById("prospect-settings").addEventListener("toggle", async (event) => {
+  if (!event.currentTarget.open) return;
+  try { showDepth(await requestJson(depthPath)); }
+  catch (error) { depthStatus.textContent = error.message; }
+});
+document.getElementById("live-depth-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    showDepth(await requestJson(depthPath, {
+      method: "PUT", body: JSON.stringify({ depth: Number(depthInput.value) }),
+    }));
+  } catch (error) { depthStatus.textContent = error.message; }
+});
+document.getElementById("prospect-reprocess").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const status = document.getElementById("prospect-reprocess-status");
+  const id = document.getElementById("prospect-reprocess-id").value;
+  const button = event.submitter;
+  button.disabled = true;
+  try {
+    const result = await requestJson(`/api/commercial/admin/prospects/reprocess/${encodeURIComponent(id)}`, {
+      method: "POST", body: "{}",
+    });
+    status.textContent = `Empresas encontradas: ${result.unique_candidates} · Novas observações: ${result.captured} · Conflitos: ${result.identity_conflicts}.`;
+    if (activeKind === "prospects") await loadRecords();
+  } catch (error) { status.textContent = error.message; }
+  finally { button.disabled = false; }
+});

@@ -289,6 +289,26 @@ CREATE INDEX IF NOT EXISTS idx_commercial_prospect_observations_scan
     ON commercial_prospect_observations(scan_id);
 CREATE INDEX IF NOT EXISTS idx_commercial_prospect_observations_lead
     ON commercial_prospect_observations(lead_id, observed_at DESC);
+CREATE TABLE IF NOT EXISTS live_prospecting_point_results (
+    scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+    point_row INTEGER NOT NULL,
+    point_col INTEGER NOT NULL,
+    results TEXT NOT NULL,
+    PRIMARY KEY (scan_id, point_row, point_col)
+);
+CREATE TABLE IF NOT EXISTS live_prospecting_captures (
+    scan_id INTEGER PRIMARY KEY REFERENCES scans(id) ON DELETE CASCADE,
+    raw_count INTEGER NOT NULL,
+    captured_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS live_prospecting_depth_changes (
+    id INTEGER PRIMARY KEY,
+    depth INTEGER NOT NULL CHECK (depth BETWEEN 20 AND 100),
+    operator_id TEXT NOT NULL,
+    changed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_live_prospect_cid ON commercial_prospects(cid) WHERE cid IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_live_prospect_place ON commercial_prospects(place_id) WHERE place_id IS NOT NULL;
 """
 
 
@@ -716,6 +736,8 @@ def init_db() -> None:
             if name not in columns:
                 c.execute(f"ALTER TABLE points ADD COLUMN {name} {definition}")
         scan_columns = {row["name"] for row in c.execute("PRAGMA table_info(scans)")}
+        if "live_depth" not in scan_columns:
+            c.execute("ALTER TABLE scans ADD COLUMN live_depth INTEGER CHECK (live_depth BETWEEN 20 AND 100)")
         if "origin" not in scan_columns:
             c.execute("ALTER TABLE scans ADD COLUMN origin TEXT NOT NULL DEFAULT 'web'")
         if "result_provider" not in scan_columns:
@@ -1311,14 +1333,14 @@ def create_scan(business_id: int, keyword: str, grid_size: int, spacing_km: floa
         return cur.lastrowid
 
 
-def set_scan_result_provider(scan_id: int, provider_id: str) -> None:
+def set_scan_result_provider(scan_id: int, provider_id: str, *, live_depth: int | None = None) -> None:
     provider_id = provider_id.strip().lower()
     if not provider_id or len(provider_id) > 100:
         raise ValueError("provider_id must contain between 1 and 100 characters")
     with connect() as c:
         c.execute(
-            "UPDATE scans SET result_provider = ? WHERE id = ?",
-            (provider_id, scan_id),
+            "UPDATE scans SET result_provider = ?, live_depth = COALESCE(?, live_depth) WHERE id = ?",
+            (provider_id, live_depth, scan_id),
         )
 
 
@@ -1333,6 +1355,7 @@ def save_point(
     error_category: str | None = None,
     api_status_code: int | None = None,
     api_status_message: str | None = None,
+    prospecting_results: list[dict] | None = None,
 ) -> None:
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -1372,6 +1395,11 @@ def save_point(
                     p.col,
                     *values,
                 ),
+            )
+        if prospecting_results:
+            c.execute(
+                "INSERT INTO live_prospecting_point_results (scan_id, point_row, point_col, results) VALUES (?, ?, ?, ?)",
+                (scan_id, p.row, p.col, json.dumps(prospecting_results)),
             )
         c.execute("UPDATE scans SET progress = progress + 1 WHERE id = ?", (scan_id,))
 

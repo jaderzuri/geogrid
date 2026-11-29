@@ -6,7 +6,7 @@ import os
 from collections.abc import Awaitable, Callable
 
 from . import db
-from .fetchers.base import Fetcher, FetchStatusError
+from .fetchers.base import Fetcher, FetchStatusError, MAX_RESULTS
 from .grid import GridPoint, make_grid, validate_grid
 from .matching import find_rank
 from .metrics import competitor_leaderboard, scan_coverage, scan_metrics
@@ -127,7 +127,7 @@ async def run_scan(
                     point,
                     None,
                     error.outcome if error.outcome in {"no_results", "pending"} else "error",
-                    error.results if error.results else None,
+                    error.results[:MAX_RESULTS] if paid_fetch and error.results else error.results or None,
                     str(error) if error.outcome == "error" else None,
                     error_category=error.category,
                     api_status_code=error.api_status_code,
@@ -176,8 +176,19 @@ async def run_scan(
                     error_category="no_results",
                 )
                 return
+            extra = None
+            if paid_fetch and len(results) > MAX_RESULTS:
+                from .prospecting import prospecting_coordinates_approved, prospecting_storage_approved
+
+                if prospecting_storage_approved():
+                    coordinates = prospecting_coordinates_approved()
+                    extra = [
+                        {key: value for key, value in result.items() if coordinates or key not in {"lat", "lng"}}
+                        for result in results[MAX_RESULTS:]
+                    ]
+                results = results[:MAX_RESULTS]
             rank = find_rank(results, target)
-            db.save_point(scan_id, point, rank, "ok", results, None)
+            db.save_point(scan_id, point, rank, "ok", results, None, prospecting_results=extra)
             ok.append((rank, results))
 
     try:

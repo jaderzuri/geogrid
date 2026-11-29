@@ -593,9 +593,14 @@ def commercial_admin_prospects(
     qualification: Literal["priority", "standard", "low", "simulation"] | None = None,
     provider: str | None = Query(default=None, max_length=100),
     export_eligible: bool | None = None,
+    category: str | None = Query(default=None, max_length=200),
+    scan_id: int | None = Query(default=None, ge=1),
+    keyword: str | None = Query(default=None, max_length=255),
+    contact: Literal["phone", "mobile", "landline", "website", "none"] | None = None,
     limit: int = Query(default=100, ge=1, le=500),
 ):
     operator_id = _require_admin_session(request)
+    summary: dict = {}
     return {
         "operator_id": operator_id,
         "items": prospecting.list_prospects(
@@ -603,10 +608,46 @@ def commercial_admin_prospects(
             qualification=qualification,
             provider=provider,
             export_eligible=export_eligible,
-            limit=limit,
+            limit=limit, category=category, scan_id=scan_id, keyword=keyword,
+            contact=contact, summary=summary,
         ),
+        "summary": summary,
         "prospecting_export_enabled": prospecting_storage_approved(),
     }
+
+
+class LiveDepthIn(BaseModel):
+    depth: int = Field(ge=20, le=100)
+
+
+@router.get("/api/commercial/admin/prospects/live-depth")
+def commercial_live_depth(request: Request):
+    _require_secure_admin_request(request)
+    _require_admin_session(request)
+    return prospecting.live_depth_configuration()
+
+
+@router.put("/api/commercial/admin/prospects/live-depth")
+def commercial_update_live_depth(body: LiveDepthIn, request: Request):
+    _check_origin(request)
+    _require_secure_admin_request(request)
+    operator = _require_admin_session(request)
+    return prospecting.set_live_depth(body.depth, operator)
+
+
+@router.post("/api/commercial/admin/prospects/reprocess/{scan_id}")
+def commercial_reprocess_prospects(scan_id: int, request: Request):
+    _check_origin(request)
+    _require_secure_admin_request(request)
+    _require_admin_session(request)
+    scan = db.get_scan(scan_id, with_points=False)
+    if not scan or scan["result_provider"] != "dataforseo_live" or scan["origin"] != "web":
+        raise HTTPException(404, "Pesquisa Live manual não encontrada.")
+    if scan["status"] != "done" or not scan["finished"]:
+        raise HTTPException(409, "A pesquisa Live deve estar concluída.")
+    if not prospecting_storage_approved():
+        raise HTTPException(403, "Uso dos dados de prospecção não autorizado.")
+    return prospecting.capture_completed_scan(scan_id)
 
 
 def _csv_cell(value: object) -> str:
@@ -669,6 +710,7 @@ def commercial_admin_export(
         (
             "name",
             "phone",
+            "phone_type",
             "website",
             "address",
             "category",
