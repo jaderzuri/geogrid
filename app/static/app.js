@@ -904,6 +904,36 @@ window.addEventListener("afterprint", () => {
 });
 const printFormat = document.createElement("style");
 document.head.append(printFormat);
+$("#serverPdfBtn").addEventListener("click", async () => {
+  if (!S.scan) return;
+  const button = $("#serverPdfBtn");
+  const status = $("#serverPdfStatus");
+  const basic = document.body.classList.contains("analysis-basic");
+  const params = new URLSearchParams({
+    mode: basic ? "basic" : "advanced",
+    orientation: basic ? "portrait" : $("#printOrientation").value,
+  });
+  button.disabled = true;
+  status.textContent = "Gerando PDF…";
+  try {
+    const response = await fetch(`/api/commercial/admin/scans/${S.scan.id}/pdf?${params}`, { cache: "no-store" });
+    if (!response.ok) {
+      const result = await response.json();
+      throw new Error(response.status === 401 ? "Entre no painel comercial como operador." : result.detail);
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "diagnostico-smart-grid.pdf";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    status.textContent = "PDF gerado.";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
 $("#printBtn").addEventListener("click", async () => {
   if (!mapReady) {
     updateMapStatus(false, mapStatus.textContent || "Aguarde o carregamento completo do mapa para salvar o PDF.");
