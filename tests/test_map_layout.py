@@ -68,6 +68,11 @@ def test_layout_transitions_keep_the_liberty_adapter_and_full_grid(monkeypatch):
         else:
             route.abort()
 
+    ready_layout = """() => {
+        const frame = document.querySelector("#map");
+        return mapReady && !resizing && map.getSize().equals(L.point(frame.clientWidth, frame.clientHeight));
+    }"""
+
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(args=["--enable-unsafe-swiftshader"])
         page = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -76,7 +81,7 @@ def test_layout_transitions_keep_the_liberty_adapter_and_full_grid(monkeypatch):
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto("http://smart-grid.test/")
         page.evaluate("openScan(3)")
-        page.wait_for_function("mapReady")
+        page.wait_for_function(ready_layout)
         page.evaluate("window.initialVectorMap = vectorMap")
         expect(page.locator(".leaflet-control-attribution")).to_contain_text("OpenFreeMap")
         expect(page.locator(".leaflet-marker-pane .pin")).to_have_count(9)
@@ -86,7 +91,7 @@ def test_layout_transitions_keep_the_liberty_adapter_and_full_grid(monkeypatch):
         orientation = page.locator("#printOrientation")
         for i in range(10):
             mode.select_option("basic" if i % 2 else "advanced")
-            page.wait_for_function("mapReady")
+            page.wait_for_function(ready_layout)
             before = page.evaluate("[map.getCenter().lat, map.getCenter().lng, map.getZoom()]")
             orientation.select_option("landscape" if i % 2 else "portrait")
             assert page.evaluate("[map.getCenter().lat, map.getCenter().lng, map.getZoom()]") == before
@@ -96,7 +101,7 @@ def test_layout_transitions_keep_the_liberty_adapter_and_full_grid(monkeypatch):
             before = page.locator(toggle).get_attribute("aria-expanded")
             page.locator(toggle).press("Enter")
             expect(page.locator(toggle)).to_have_attribute("aria-expanded", "false" if before == "true" else "true")
-            page.wait_for_function("mapReady")
+            page.wait_for_function(ready_layout)
         assert page.evaluate("S.competitor.name") == "Concorrente teste"
         assert page.evaluate("JSON.stringify(S.scan.metrics)") == page.evaluate("window.originalMetrics")
         for size in (5, 7, 9, 3):
@@ -117,11 +122,11 @@ def test_layout_transitions_keep_the_liberty_adapter_and_full_grid(monkeypatch):
         page.locator("#mapRetry").click()
         page.wait_for_function("mapReady && vectorMap === window.initialVectorMap")
         page.set_viewport_size({"width": 780, "height": 890})
-        page.wait_for_function("mapReady")
+        page.wait_for_function(ready_layout)
         expect(page.locator("#scanCard")).to_be_visible()
         expect(page.locator("#compCard")).to_be_visible()
         page.set_viewport_size({"width": 1280, "height": 900})
-        page.wait_for_function("mapReady")
+        page.wait_for_function(ready_layout)
         evidence = os.environ.get("GEOGRID_TEST_PDF_EVIDENCE")
         if evidence:
             page.screenshot(path=Path(evidence) / "mapa-interativo.png")
@@ -140,6 +145,6 @@ def test_layout_transitions_keep_the_liberty_adapter_and_full_grid(monkeypatch):
                          print_background=True, display_header_footer=False)
             page.emulate_media(media="screen")
             page.evaluate("window.dispatchEvent(new Event('afterprint'))")
-            page.wait_for_function("mapReady")
+            page.wait_for_function(ready_layout)
         assert errors == []
         browser.close()

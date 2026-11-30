@@ -234,11 +234,11 @@ mapRetry.addEventListener("click", () => {
 
 function refreshMapLayout() {
   if (printMedia.matches) return;
+  if (vectorMap && !mapFailed) updateMapStatus(false, "Carregando mapa…");
   cancelAnimationFrame(resizing);
   resizing = requestAnimationFrame(() => {
     resizing = 0;
     if (printMedia.matches) return;
-    if (vectorMap && !mapFailed) updateMapStatus(false, "Carregando mapa…");
     map.invalidateSize({ pan: false, animate: false });
     vectorMap?.resize();
     fitGrid();
