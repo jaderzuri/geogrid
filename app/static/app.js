@@ -141,17 +141,29 @@ L.control.zoom({ position: "bottomright" }).addTo(map);
 function cardPadding() {
   const r = (sel) => { const el = $(sel); return el && !el.classList.contains("hidden") && el.offsetParent ? el.getBoundingClientRect() : null; };
   const scan = r("#scanCard"), comp = r("#compCard"), mapBox = $("#map").getBoundingClientRect();
-  const top = scan ? scan.bottom - mapBox.top + 20 : 40;
-  const right = comp && comp.width < mapBox.width / 2 ? mapBox.right - comp.left + 20 : 40;
+  const top = Math.max(36, ...[scan, comp].filter(Boolean).map(rect => rect.bottom - mapBox.top + 20));
+  const right = 36;
   return { topLeft: [40, top], bottomRight: [right, 50] };
 }
 const mapProvider = document.querySelector('meta[name="map-provider"]').content;
 const mapStatus = $("#mapTileStatus");
+const mapMessage = $("#mapTileMessage");
+const mapRetry = $("#mapRetry");
+let vectorMap;
+let resizing = 0;
+let contextLost = false;
+const printMedia = matchMedia("print");
 let mapReady = false;
 let mapFailed = false;
+let mapLoadTimeout;
 function updateMapStatus(ready, message = "") {
   mapReady = ready && !mapFailed;
-  mapStatus.textContent = message;
+  clearTimeout(mapLoadTimeout);
+  if (!mapReady && !mapFailed) {
+    mapLoadTimeout = setTimeout(() => failMap("A cartografia excedeu o tempo de carregamento."), 20000);
+  }
+  mapMessage.textContent = message;
+  mapRetry.hidden = !mapFailed;
   mapStatus.classList.toggle("hidden", mapReady);
 }
 function failMap(message) {
@@ -161,14 +173,29 @@ function failMap(message) {
 const maptilerKey = document.querySelector('meta[name="maptiler-api-key"]')?.content.trim();
 if (mapProvider === "openfreemap" && L.maplibreGL) {
   try {
-    const tiles = L.maplibreGL({
+    const tiles = vectorMap = L.maplibreGL({
       style: document.querySelector('meta[name="map-style-url"]').content,
-      attribution: '<a href="https://openfreemap.org/">OpenFreeMap</a> · <a href="https://openmaptiles.org/">OpenMapTiles</a> · © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+      attributionControl: { customAttribution: '<a href="https://openfreemap.org/">OpenFreeMap</a> · <a href="https://openmaptiles.org/">OpenMapTiles</a> · © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>' },
       preserveDrawingBuffer: true,
     }).addTo(map).getMaplibreMap();
-    tiles.on("error", () => failMap("Falha ao carregar o mapa OpenFreeMap. Recarregue a página para tentar novamente."));
+    tiles.on("error", () => failMap("Falha ao carregar o mapa OpenFreeMap."));
+    tiles.on("webglcontextlost", () => {
+      contextLost = true;
+      failMap("O processamento gráfico do mapa foi interrompido.");
+    });
+    tiles.on("webglcontextrestored", () => {
+      contextLost = false;
+      refreshMapLayout();
+    });
     tiles.on("idle", () => {
-      if (!mapFailed && tiles.isStyleLoaded() && tiles.areTilesLoaded()) updateMapStatus(true);
+      if (!resizing && !printMedia.matches && !contextLost && tiles.isStyleLoaded()
+          && tiles.areTilesLoaded() && !tiles.isMoving() && tiles.queryRenderedFeatures().length) {
+        mapFailed = false;
+        updateMapStatus(true);
+      } else if (!resizing && !printMedia.matches && !contextLost && tiles.isStyleLoaded()
+          && tiles.areTilesLoaded() && !tiles.isMoving()) {
+        failMap("A cartografia ainda não apresentou dados visíveis nesta região.");
+      }
     });
     tiles.on("movestart", () => {
       if (!mapFailed) updateMapStatus(false, "Carregando mapa…");
@@ -181,6 +208,7 @@ if (mapProvider === "openfreemap" && L.maplibreGL) {
   const tileUrl = `https://api.maptiler.com/maps/streets-v4/{z}/{x}/{y}.png?key=${encodeURIComponent(maptilerKey)}`;
   const layer = L.tileLayer(tileUrl, {
     maxZoom: 19,
+    crossOrigin: true,
     attribution: '&copy; <a href="https://www.maptiler.com/copyright/">MapTiler</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
   }).addTo(map);
   layer?.on?.("loading", () => {
@@ -193,6 +221,43 @@ if (mapProvider === "openfreemap" && L.maplibreGL) {
     ? "Configure GEOGRID_MAPTILER_API_KEY para carregar o mapa."
     : "Mapa indisponível. Verifique a configuração e a disponibilidade do fornecedor.");
 }
+mapRetry.addEventListener("click", () => {
+  if (!vectorMap || contextLost) {
+    location.reload();
+    return;
+  }
+  mapFailed = false;
+  updateMapStatus(false, "Carregando mapa…");
+  vectorMap.setStyle(document.querySelector('meta[name="map-style-url"]').content, { diff: false });
+  refreshMapLayout();
+});
+
+function refreshMapLayout() {
+  if (printMedia.matches) return;
+  cancelAnimationFrame(resizing);
+  resizing = requestAnimationFrame(() => {
+    resizing = 0;
+    if (printMedia.matches) return;
+    if (vectorMap && !mapFailed) updateMapStatus(false, "Carregando mapa…");
+    map.invalidateSize({ pan: false, animate: false });
+    vectorMap?.resize();
+    fitGrid();
+    vectorMap?.triggerRepaint();
+  });
+}
+if (typeof ResizeObserver !== "undefined") {
+  const mapElement = $("#map");
+  let lastWidth = mapElement.clientWidth;
+  let lastHeight = mapElement.clientHeight;
+  new ResizeObserver(() => {
+    const { clientWidth: width, clientHeight: height } = mapElement;
+    if (printMedia.matches || !width || !height || (width === lastWidth && height === lastHeight)) return;
+    lastWidth = width;
+    lastHeight = height;
+    refreshMapLayout();
+  }).observe(mapElement);
+}
+
 const gridLayer = L.layerGroup().addTo(map);
 let centerMarker = null, bizMarker = null;
 
@@ -369,23 +434,21 @@ function showPreview() {  // leave the scan view and show the grid that will be 
   if (S.scan && S.scan.status !== "running") closeScan();
   drawPreview();
 }
-function fitGrid(forPrint = false) {
-  if (!S.center) return;
+function fitGrid() {
+  if (!S.scan && !S.center) return;
   const [n, km, c] = S.scan
     ? [S.scan.grid_size, S.scan.spacing_km, [S.scan.center_lat, S.scan.center_lng]]
     : [+$("#gridSize").value, spacingKm(), S.center];
   const h = (Math.floor(n / 2) + 0.7) * km;
-  const pad = forPrint
-    ? { topLeft: [24, 24], bottomRight: [24, 24] }
-    : cardPadding();
-  const historical = forPrint ? S.scan?.points || [] : [];
+  const pad = cardPadding();
+  const historical = S.scan?.points || [];
   if (historical.length === n * n && historical.every((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng))) {
     map.fitBounds(historical.map((point) => [point.lat, point.lng]), {
-      paddingTopLeft: pad.topLeft, paddingBottomRight: pad.bottomRight,
+      paddingTopLeft: pad.topLeft, paddingBottomRight: pad.bottomRight, animate: false,
     });
     return;
   }
-  map.fitBounds([offset(c[0], c[1], -h, -h), offset(c[0], c[1], h, h)], { paddingTopLeft: pad.topLeft, paddingBottomRight: pad.bottomRight });
+  map.fitBounds([offset(c[0], c[1], -h, -h), offset(c[0], c[1], h, h)], { paddingTopLeft: pad.topLeft, paddingBottomRight: pad.bottomRight, animate: false });
 }
 ["#gridSize", "#spacing", "#unit"].forEach((s) => $(s).addEventListener("input", () => { showPreview(); fitGrid(); }));
 $("#keywords").addEventListener("input", updateHint);
@@ -526,8 +589,12 @@ function scanIsActive(scan) {
 function scanHasFinalAnalysis(scan) {
   return ["done", "partial", "failed"].includes(scan.status) && !scanIsActive(scan);
 }
+let scanViewVersion = 0;
 async function openScan(id, { keepView = false } = {}) {
+  const requestVersion = ++scanViewVersion;
+  stopPolling();
   const scan = await api(`/api/scans/${id}`);
+  if (requestVersion !== scanViewVersion) return;
   const switched = !S.scan || S.scan.id !== id;
   S.scan = scan;
   if (switched) { S.analysis = null; S.analysisScanId = null; }
@@ -536,11 +603,15 @@ async function openScan(id, { keepView = false } = {}) {
   if (scanHasFinalAnalysis(scan) && (switched || !S.analysis)) loadZuriAnalysis(id);
   document.querySelectorAll("#history li.item").forEach((li) => li.classList.toggle("active", +li.dataset.id === id));
   stopPolling();
-  if (scanIsActive(scan)) S.pollTimer = setTimeout(async () => { await loadHistory(); openScan(id, { keepView: true }); }, 2500);
+  if (scanIsActive(scan)) S.pollTimer = setTimeout(async () => {
+    await loadHistory();
+    if (requestVersion === scanViewVersion) openScan(id, { keepView: true });
+  }, 2500);
   else if (!switched) loadHistory();
 }
 function stopPolling() { clearTimeout(S.pollTimer); S.pollTimer = null; }
 function closeScan() {
+  scanViewVersion++;
   stopPolling(); S.scan = null; S.competitor = null; S.analysis = null; S.analysisScanId = null;
   $("#scanCard").classList.add("hidden"); $("#compCard").classList.add("hidden");
   document.querySelectorAll("#history li.item").forEach((li) => li.classList.remove("active"));
@@ -683,8 +754,8 @@ $("#analysisMode").addEventListener("change", (event) => {
     S.mode = "rank";
     renderScan(false);
   }
-  map.invalidateSize({ pan: false });
-  fitGrid();
+  updatePdfOrientationNote();
+  refreshMapLayout();
 });
 
 function renderMetrics() {
@@ -788,10 +859,20 @@ $("#compTable tbody").addEventListener("click", (e) => {
   if (S.competitor) S.mode = "rank";
   renderScan(false);
 });
-$("#compToggle").addEventListener("click", () => {
-  const body = $("#compBody"); body.classList.toggle("hidden");
-  $("#compToggle").textContent = body.classList.contains("hidden") ? "+" : "–";
-});
+for (const [id, body, card, label] of [
+  ["#scanToggle", "#scanBody", "#scanCard", "diagnóstico"],
+  ["#compToggle", "#compBody", "#compCard", "concorrentes"],
+]) {
+  const toggle = $(id);
+  toggle.addEventListener("click", () => {
+    const collapsed = $(body).classList.toggle("hidden");
+    $(card).classList.toggle("panel-collapsed", collapsed);
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    toggle.setAttribute("aria-label", `${collapsed ? "Expandir" : "Recolher"} ${label}`);
+    toggle.textContent = collapsed ? "+" : "−";
+    refreshMapLayout();
+  });
+}
 
 function drawScanGrid() {
   const s = S.scan;
@@ -836,7 +917,8 @@ function drawScanGrid() {
     const markerStyle = [iconStyle, `--pin-size:${markerSize}px`, `--pin-font-size:${markerSize >= 34 ? 13 : 10}px`]
       .filter(Boolean)
       .join(";");
-    const m = L.marker([lat, lng], { icon: L.divIcon({ className: "", html: `<div class="pin ${cls}" style="${markerStyle}">${label}</div>`, iconSize: [markerSize, markerSize] }) });
+    const location = p && Number.isFinite(p.lat) && Number.isFinite(p.lng) ? [p.lat, p.lng] : [lat, lng];
+    const m = L.marker(location, { icon: L.divIcon({ className: "", html: `<div class="pin ${cls}" style="${markerStyle}">${label}</div>`, iconSize: [markerSize, markerSize] }) });
     m.bindPopup(() => popupHtml(p, key), { maxWidth: 320, autoPanPaddingTopLeft: L.point(pad.topLeft), autoPanPaddingBottomRight: L.point(pad.bottomRight) });
     m.addTo(gridLayer);
   });
@@ -890,18 +972,58 @@ document.querySelectorAll("#viewToggle button").forEach((b) => b.addEventListene
   renderScan(false);
 }));
 
-window.addEventListener("beforeprint", () => {
-  map.invalidateSize({ pan: false });
-  fitGrid(true);
-  const center = S.scan
-    ? [S.scan.center_lat, S.scan.center_lng]
-    : S.center;
-  if (center) map.panTo(center, { animate: false });
-});
+function preparePrintMap() {
+  if (!mapReady || resizing || !S.scan) throw new Error("Aguarde a cartografia e a grade ficarem prontas.");
+  const container = $("#map");
+  const frame = container.getBoundingClientRect();
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(frame.width * 2);
+  canvas.height = Math.round(frame.height * 2);
+  const context = canvas.getContext("2d");
+  context.scale(2, 2);
+  const layers = vectorMap ? [vectorMap.getCanvas()] : Array.from(container.querySelectorAll(".leaflet-tile-loaded"));
+  if (!layers.length) throw new Error("Cartografia indisponível para impressão.");
+  const pins = Array.from(container.querySelectorAll(".leaflet-marker-pane .pin"));
+  if (pins.length !== S.scan.grid_size ** 2) throw new Error("A grade ainda está sendo desenhada.");
+  for (const layer of layers) {
+    const box = layer.getBoundingClientRect();
+    context.drawImage(layer, box.left - frame.left, box.top - frame.top, box.width, box.height);
+  }
+  for (const pin of pins) {
+    const box = pin.getBoundingClientRect();
+    if (box.left < frame.left || box.right > frame.right || box.top < frame.top || box.bottom > frame.bottom) {
+      throw new Error("Enquadre toda a grade antes de imprimir.");
+    }
+    const style = getComputedStyle(pin);
+    const x = box.left - frame.left + box.width / 2;
+    const y = box.top - frame.top + box.height / 2;
+    context.beginPath();
+    context.arc(x, y, box.width / 2, 0, 2 * Math.PI);
+    context.fillStyle = style.backgroundColor;
+    context.fill();
+    context.strokeStyle = "#fff";
+    context.stroke();
+    context.fillStyle = style.color;
+    context.font = `bold ${style.fontSize} sans-serif`;
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(pin.textContent, x, y);
+  }
+  const figure = $("#printMap");
+  figure.querySelector("img").src = canvas.toDataURL("image/png");
+  figure.querySelector("figcaption").textContent = vectorMap
+    ? "OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors"
+    : "© MapTiler · © OpenStreetMap contributors";
+  document.body.classList.add("print-map-ready");
+}
 window.addEventListener("afterprint", () => {
-  map.invalidateSize({ pan: false });
-  fitGrid();
+  document.body.classList.remove("print-map-ready");
 });
+function updatePdfOrientationNote() {
+  $("#pdfOrientationNote").hidden = !(document.body.classList.contains("analysis-basic")
+    && $("#printOrientation").value === "landscape");
+}
+$("#printOrientation").addEventListener("change", updatePdfOrientationNote);
 const printFormat = document.createElement("style");
 document.head.append(printFormat);
 $("#serverPdfBtn").addEventListener("click", async () => {
@@ -935,14 +1057,23 @@ $("#serverPdfBtn").addEventListener("click", async () => {
   }
 });
 $("#printBtn").addEventListener("click", async () => {
-  if (!mapReady) {
-    updateMapStatus(false, mapStatus.textContent || "Aguarde o carregamento completo do mapa para salvar o PDF.");
-    return;
+  const button = $("#printBtn");
+  const status = $("#serverPdfStatus");
+  button.disabled = true;
+  try {
+    const landscape = $("#printOrientation").value === "landscape";
+    printFormat.textContent = `@media print { @page { size: A4 ${landscape ? "landscape" : "portrait"}; } }`;
+    if (document.fonts) await document.fonts.ready;
+    preparePrintMap();
+    await $("#printMap img").decode();
+    status.textContent = "";
+    window.print();
+  } catch (error) {
+    document.body.classList.remove("print-map-ready");
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
   }
-  const landscape = $("#printOrientation").value === "landscape";
-  printFormat.textContent = `@media print { @page { size: A4 ${landscape ? "landscape" : "portrait"}; } }`;
-  if (document.fonts) await document.fonts.ready;
-  if (mapReady) window.print();
 });
 $("#deleteBtn").addEventListener("click", async () => {
   if (!S.scan || !confirm(`Excluir a pesquisa “${S.scan.keyword}” de ${when(S.scan.created)}?`)) return;

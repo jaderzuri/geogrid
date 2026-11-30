@@ -47,8 +47,14 @@ async def test_chromium_report_with_offline_cartography(monkeypatch, tmp_path):
     new_page = Browser.new_page
     disable_webgl = False
     style = {
-        "version": 8, "sources": {},
-        "layers": [{"id": "land", "type": "background", "paint": {"background-color": "#dce9e3"}}],
+        "version": 8,
+        "sources": {"local": {"type": "geojson", "data": {
+            "type": "Feature", "properties": {},
+            "geometry": {"type": "Polygon", "coordinates": [[
+                [-48, -25], [-45, -25], [-45, -22], [-48, -22], [-48, -25],
+            ]]},
+        }}},
+        "layers": [{"id": "land", "type": "fill", "source": "local", "paint": {"fill-color": "#dce9e3"}}],
     }
 
     async def page_with_fixture(browser, **options):
@@ -123,8 +129,13 @@ async def test_chromium_report_with_offline_cartography(monkeypatch, tmp_path):
     with pytest.raises(HTTPException) as error:
         await server_reports.basic_pdf([example_scan("Falha de tile")])
     assert error.value.status_code == 503
-    style["sources"].clear()
+    style["sources"].pop("bad")
     style["layers"].pop()
+    source_layer = style["layers"].pop()
+    with pytest.raises(HTTPException) as error:
+        await server_reports.basic_pdf([example_scan("Sem cartografia desenhada")])
+    assert error.value.status_code == 503
+    style["layers"].append(source_layer)
     disable_webgl = True
     with pytest.raises(HTTPException) as error:
         await server_reports.basic_pdf([example_scan("Falha WebGL")])

@@ -126,16 +126,17 @@ def _report_html(scans: list[dict], mode: str = "basic", orientation: str = "por
               }}
               map.fitBounds(bounds, {{padding: 34, animate: false, maxZoom: 17}});
               map.on("idle", () => {{
-                if (!map.isStyleLoaded() || !map.areTilesLoaded()) return;
+                if (!map.isStyleLoaded() || !map.areTilesLoaded() || map.isMoving()) return;
                 const frame = map.getContainer().getBoundingClientRect();
                 const boxes = markers.map(mark => mark.getBoundingClientRect());
                 const clipped = boxes.some(box => box.left < frame.left || box.right > frame.right ||
                   box.top < frame.top || box.bottom > frame.bottom);
                 const overlapping = boxes.some((box, index) => boxes.slice(index + 1).some(other =>
                   box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top));
-                if (clipped || overlapping) {{
+                const hasCartography = map.queryRenderedFeatures().some(feature => feature.source);
+                if (clipped || overlapping || !hasCartography) {{
                   window.reportFailed = true;
-                  reject(Error("Grid marker outside printable map"));
+                  reject(Error("Cartography or grid outside printable area"));
                 }} else resolve();
               }});
             }});

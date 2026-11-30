@@ -217,8 +217,14 @@ __GEOGRID_MAP_DEPENDENCIES__
 <main>
   __ZURI_PRINT_INTRO__
   <div id="map"></div>
+  <figure id="printMap" class="print-map">
+    <img alt="Cartografia e marcadores no momento da impressão">
+    <figcaption></figcaption>
+  </figure>
+  <p id="printMapUnavailable" class="print-map">Mapa indisponível para impressão. Use o botão Imprimir após carregar a grade ou gere o PDF do servidor.</p>
   <div id="mapTileStatus" class="map-tile-status hidden" role="status">
-    Carregando mapa…
+    <span id="mapTileMessage">Carregando mapa…</span>
+    <button id="mapRetry" type="button" class="ghost" hidden>Tentar novamente</button>
   </div>
 
   <div id="scanCard" class="card hidden">
@@ -227,6 +233,10 @@ __GEOGRID_MAP_DEPENDENCIES__
         <div id="scanTitle" class="title"></div>
         <div id="scanSub" class="muted small"></div>
       </div>
+      <button id="scanToggle" class="ghost panel-toggle" type="button" aria-expanded="true"
+              aria-controls="scanBody" aria-label="Recolher diagnóstico">−</button>
+    </div>
+    <div id="scanBody">
       <div class="actions">
         <select id="printOrientation" aria-label="Orientação do PDF">
           <option value="portrait">A4 vertical</option>
@@ -234,10 +244,10 @@ __GEOGRID_MAP_DEPENDENCIES__
         </select>
         <button id="serverPdfBtn" class="ghost" type="button">PDF do servidor</button>
         <span id="serverPdfStatus" role="status"></span>
+        <small id="pdfOrientationNote" hidden>O PDF Basic do servidor usa A4 vertical. A orientação selecionada vale para a impressão manual.</small>
         <button id="printBtn" class="ghost" title="Salvar o relatório como PDF">Imprimir</button>
         <button id="deleteBtn" class="ghost danger" title="Excluir esta pesquisa">Excluir</button>
       </div>
-    </div>
     <div id="progress" class="progress hidden"><div></div><span></span></div>
     <div id="coverageInfo" class="coverage-info small" role="status" aria-live="polite"></div>
     <div id="metrics" class="metrics"></div>
@@ -255,12 +265,14 @@ __GEOGRID_MAP_DEPENDENCIES__
       <p><strong>Concorrência:</strong> <span data-interpretation="competition"></span></p>
     </section>
     <div id="viewing" class="small"></div>
+    </div>
   </div>
 
   <div id="compCard" class="card hidden">
     <div class="card-head">
       <div class="title">Concorrentes <span class="muted small">selecione uma linha para ver as posições no mapa</span></div>
-      <button id="compToggle" class="ghost">–</button>
+      <button id="compToggle" class="ghost panel-toggle" type="button" aria-expanded="true"
+              aria-controls="compBody" aria-label="Recolher concorrentes">−</button>
     </div>
     <div id="compBody">
       <table id="compTable">
