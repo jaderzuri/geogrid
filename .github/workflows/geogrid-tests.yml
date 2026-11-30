@@ -58,6 +58,34 @@ jobs:
           print("Imports e rota de analise OK")
           PY
 
+      - name: Preparar bibliotecas fixadas para testes cartográficos
+        run: |
+          assets="$RUNNER_TEMP/geogrid-map-assets"
+          mkdir -p "$assets"
+          curl -fsSL --retry 2 https://unpkg.com/leaflet@1.9.4/dist/leaflet.js -o "$assets/leaflet.js"
+          curl -fsSL --retry 2 https://unpkg.com/leaflet@1.9.4/dist/leaflet.css -o "$assets/leaflet.css"
+          curl -fsSL --retry 2 https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js -o "$assets/maplibre-gl.js"
+          curl -fsSL --retry 2 https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css -o "$assets/maplibre-gl.css"
+          curl -fsSL --retry 2 https://cdn.jsdelivr.net/npm/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js -o "$assets/leaflet-maplibre-gl.js"
+          echo "GEOGRID_TEST_MAP_LAYOUT_ASSETS=$assets" >> "$GITHUB_ENV"
+          echo "GEOGRID_TEST_MAPLIBRE_ASSETS=$assets" >> "$GITHUB_ENV"
+          evidence="$RUNNER_TEMP/geogrid-report-samples"
+          mkdir -p "$evidence"
+          echo "GEOGRID_TEST_PDF_EVIDENCE=$evidence" >> "$GITHUB_ENV"
+
       - name: Executar testes
+        env:
+          GEOGRID_REPORT_WHATSAPP_URL: ""
         run: |
           python -m pytest -q tests
+
+
+      - name: Publicar amostras sintéticas para revisão
+        uses: actions/upload-artifact@v4
+        with:
+          name: geogrid-p512b1-amostras
+          path: |
+            ${{ runner.temp }}/geogrid-report-samples/*.pdf
+            ${{ runner.temp }}/geogrid-report-samples/mapa-interativo.png
+          if-no-files-found: error
+          retention-days: 14

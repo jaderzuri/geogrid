@@ -387,14 +387,21 @@ def read_scan(
 
 
 @router.get("/scans/{scan_id}/pdf", dependencies=[Depends(require_external_auth)])
-async def basic_scan_pdf(scan_id: UUID, client_id: str = Header(alias="X-GeoGrid-Client-ID")):
-    from .server_reports import basic_pdf
+async def basic_scan_pdf(
+    scan_id: UUID, client_id: str = Header(alias="X-GeoGrid-Client-ID"),
+    mode: Literal["basic", "advanced"] = "basic",
+    orientation: Literal["portrait", "landscape"] = "portrait",
+):
+    import asyncio
+    from .server_reports import basic_pdf, professional_pdf
 
     try:
-        scan = db.get_external_scan(_client_id(client_id), str(scan_id))
+        scan = await asyncio.to_thread(db.get_external_scan, _client_id(client_id), str(scan_id))
     except db.ExternalScanNotFoundError as error:
         _raise_external_error(error)
-    return await basic_pdf([scan])
+    if mode == "basic" and orientation == "portrait":
+        return await basic_pdf([scan])
+    return await professional_pdf([scan], mode=mode, orientation=orientation)
 
 
 @router.post("/scans/{scan_id}/points", dependencies=[Depends(require_external_auth)])
