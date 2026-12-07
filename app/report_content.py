@@ -22,11 +22,7 @@ def _letterhead(subtitle: str) -> str:
 
 
 def _letterhead_footer(scan: dict) -> str:
-    provider = scan.get("result_provider")
-    source = {
-        "dataforseo_live": "resultados do Google Maps via DataForSEO Live",
-        "dataforseo_standard": "resultados do Google Maps via DataForSEO Standard",
-    }.get(provider, "fonte registrada: " + str(provider) if provider and provider != "unknown" else "origem não registrada")
+    source = "resultados do Google Maps via Smart Grid ZURI"
     try:
         research_date = date.fromisoformat(str(scan.get("created") or scan.get("finished"))[:10]).strftime("%d/%m/%Y")
     except ValueError:
@@ -116,8 +112,9 @@ def report_section(scan: dict, index: int, mode: str, analysis: dict, comparison
         region = f'{_label(scan["business_address"], 95)} · {region}'
     priorities = "".join(f"<li>{escape(action)}</li>" for action in actions)
     qr, contact_link = _contact()
-    cta = f"""<aside>{qr}<strong>Quer melhorar sua posição no Google Maps e conquistar mais oportunidades comerciais?</strong>
-      <p>Converse com um especialista da ZURI e descubra quais ações podem aumentar sua visibilidade local.</p>{contact_link}</aside>"""
+    cta = f"""<aside>{qr}<strong>Você sabe quem são seus 20 principais concorrentes no Google Maps?</strong>
+      <p>Eles podem estar conquistando clientes antes de você. Agende uma <strong>reunião estratégica gratuita com a ZURI</strong>: vamos apresentar até 20 concorrentes identificados no seu diagnóstico e oportunidades para fortalecer sua presença no Google.</p>
+      <p>Agende sua reunião pelo {contact_link}</p></aside>"""
     return f"""<section class="sheet">{_letterhead("Smart Grid by ZURI")}
       <h1>{title}</h1><h2>{_label(scan["business_name"])}</h2>
       <p class="context">{_label(scan["keyword"])} · Região {region}<br>
