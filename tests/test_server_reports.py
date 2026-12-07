@@ -170,12 +170,14 @@ def test_executive_reports_use_observed_data_and_validate_qr(monkeypatch):
     monkeypatch.setenv("GEOGRID_REPORT_WHATSAPP_URL", "https://wa.me/5511996919411")
     html = server_reports._report_html([scan])
     assert "A empresa apareceu em 4 de 9 pontos com ranking válido" in html
-    assert "Fonte: resultados do Google Maps via DataForSEO Live | Pesquisa: 27/11/2026" in html
+    assert "Fonte: resultados do Google Maps via Smart Grid ZURI | Pesquisa: 27/11/2026" in html
     assert 'alt="ZURI Smartech" src="data:image/png;base64,' in html
     assert "WhatsApp +55 (11) 99691-9411" in html
+    assert "20 principais concorrentes no Google Maps" in html
+    assert "reunião estratégica gratuita com a ZURI" in html
     assert "38.597.255/0001-56" in html
     advanced = server_reports._report_html([{**scan, "result_provider": "dataforseo_standard"}], mode="advanced")
-    assert advanced.count("resultados do Google Maps via DataForSEO Standard") == 2
+    assert advanced.count("resultados do Google Maps via Smart Grid ZURI") == 2
     assert "DataForSEO Live" not in advanced
     assert "Top 3 em 0" in html
     assert "15,89" in html and "9,5" in html
