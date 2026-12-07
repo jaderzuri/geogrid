@@ -59,8 +59,10 @@ def _report_html(scans: list[dict], mode: str = "basic", orientation: str = "por
         body {{ font: 13px/1.32 Arial, sans-serif; color: #233021; margin: 0; }}
         main {{ width: {702 if orientation == "portrait" else 1010}px; }}
         .sheet + .sheet {{ break-before: page; }}
-        header {{ display:flex; align-items:center; gap:12px; border-bottom:2px solid {BRANDING.report_accent}; padding-bottom:7px; }}
-        header b {{ padding:4px 9px; font-size:19px; background:{BRANDING.report_accent}; color:white; letter-spacing:2px; }}
+        header {{ display:flex; align-items:center; justify-content:space-between; gap:16px;
+                  border-bottom:2px solid #00aeef; padding-bottom:4px; }}
+        header img {{ width:148px; height:auto; flex:none; }}
+        header span {{ text-align:right; overflow-wrap:anywhere; }}
         header span, .context, .credit, footer {{ color:#4c5949; }}
         h1 {{ font-size:26px; line-height:1.12; margin:12px 0 3px; }}
         h2 {{ font-size:19px; color:{BRANDING.report_accent}; margin:6px 0; overflow-wrap:anywhere; }}
@@ -79,14 +81,35 @@ def _report_html(scans: list[dict], mode: str = "basic", orientation: str = "por
                  line-height:20px; font-size:11px; border:1px solid white; font-weight:bold; background:#e5e7eb; }}
         aside {{ display:flow-root; padding:8px 10px; background:#edf1e7; break-inside:avoid; }}
         .qr {{ float:right; margin-left:10px; }}
-        .qr img {{ display:block; width:70px; }}
-        footer {{ border-top:1px solid #dce0d8; margin-top:8px; padding-top:5px; }}
+        .qr img {{ display:block; width:64px; }}
+        .whatsapp {{ color:#17442e; font-weight:bold; }}
+        footer {{ border-top:1px solid #00aeef; margin-top:8px; padding-top:4px; text-align:center; break-inside:avoid; }}
+        footer a {{ color:#1155aa; }}
+        .report-source {{ margin-bottom:3px; }}
         table {{ width:100%; table-layout:fixed; border-collapse:collapse; font-size:11px; }}
-        th, td {{ padding:5px 6px; border-bottom:1px solid #dce0d8; text-align:left; overflow-wrap:anywhere; }}
+        th, td {{ padding:5px 8px; border-bottom:1px solid #dce0d8; text-align:left;
+                  vertical-align:top; overflow-wrap:anywhere; }}
+        th {{ background:#edf1e7; }}
+        tr:nth-child(even) td {{ background:#f7f8f5; }}
+        th:nth-child(2), th:nth-child(3), td:nth-child(2), td:nth-child(3) {{ text-align:right; white-space:nowrap; }}
+        .rival-name {{ width:30%; }}
+        .rival-metric {{ width:12%; }}
+        .rival-contact {{ width:46%; }}
+        .landscape h1 {{ margin-top:7px; }}
+        .landscape h3 {{ margin-top:5px; }}
+        .landscape p, .landscape ol {{ margin:2px 0 4px; }}
+        .landscape .cards {{ margin:5px 0; }}
+        .landscape .card {{ min-height:54px; }}
+        .landscape .executive, .landscape .next-steps {{ display:grid; grid-template-columns:1fr 1fr; gap:16px; }}
+        .landscape .next-steps {{ grid-template-columns:3fr 2fr; align-items:end; }}
+        .landscape .next-steps p {{ font-size:12px; }}
+        .landscape .map {{ height:235px; }}
+        .landscape header img {{ width:132px; }}
+        .landscape footer {{ font-size:9.5px; line-height:1.16; }}
+        .landscape th, .landscape td {{ padding-block:2px; }}
         tr {{ break-inside:avoid; }}
-        th:nth-child(2), th:nth-child(3) {{ width:13%; }}
       </style>
-      <main>{intro}{"".join(sections)}</main>
+      <main class="{orientation}">{intro}{"".join(sections)}</main>
       <script>
         window.reportReady = false;
         window.reportFailed = false;

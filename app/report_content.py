@@ -2,13 +2,45 @@
 
 import os
 import re
+from base64 import b64encode
+from datetime import date
 from html import escape
+from pathlib import Path
 from statistics import mean
 from math import isfinite
 
 from .config.branding import BRANDING
 from .competitor_identity import is_target_business
 from .utils.qrcode import generate_qrcode_svg_data_url
+
+
+_LOGO = b64encode((Path(__file__).parent / "static/branding/zuri-smartech.png").read_bytes()).decode("ascii")
+
+
+def _letterhead(subtitle: str) -> str:
+    return f'<header><img alt="ZURI Smartech" src="data:image/png;base64,{_LOGO}"><span>{escape(subtitle)}</span></header>'
+
+
+def _letterhead_footer(scan: dict) -> str:
+    provider = scan.get("result_provider")
+    source = {
+        "dataforseo_live": "resultados do Google Maps via DataForSEO Live",
+        "dataforseo_standard": "resultados do Google Maps via DataForSEO Standard",
+    }.get(provider, "fonte registrada: " + str(provider) if provider and provider != "unknown" else "origem não registrada")
+    try:
+        research_date = date.fromisoformat(str(scan.get("created") or scan.get("finished"))[:10]).strftime("%d/%m/%Y")
+    except ValueError:
+        research_date = "—"
+    return f"""<footer>
+      <div class="report-source">Fonte: {escape(source)} | Pesquisa: {research_date}</div>
+      <strong>Agência ZURI - Inteligência e Gestão de Comunicação, Marketing e Vendas</strong><br>
+      ZURI COMUNICAÇÃO E MARKETING LTDA – CNPJ: 38.597.255/0001-56<br>
+      <a href="{BRANDING.whatsapp_link}">{BRANDING.whatsapp}</a> |
+      <a href="{BRANDING.phone_link}">{BRANDING.phone}</a> · São Paulo - SP<br>
+      <a href="{BRANDING.website_url}">www.{BRANDING.website}</a> |
+      <a href="mailto:contato@zurismartech.com.br">contato@zurismartech.com.br</a> |
+      <a href="{BRANDING.instagram_url}">{BRANDING.instagram_handle}</a>
+      </footer>"""
 
 
 def _label(value: object, limit: int = 130) -> str:
@@ -28,11 +60,14 @@ def _cards(values) -> str:
     ) + "</div>"
 
 
-def _contact() -> str:
+def _contact() -> tuple[str, str]:
     url = os.environ.get("GEOGRID_REPORT_WHATSAPP_URL", BRANDING.whatsapp_link).strip()
     if not re.fullmatch(r"https://wa\.me/[1-9][0-9]{7,14}", url):
-        return ""
-    return f'<a class="qr" href="{escape(url, quote=True)}"><img alt="WhatsApp da ZURI" src="{generate_qrcode_svg_data_url(url)}"></a>'
+        return "", ""
+    number = BRANDING.whatsapp if url == BRANDING.whatsapp_link else "+" + url.rsplit("/", 1)[-1]
+    qr = f'<a class="qr" href="{url}"><img alt="QR Code do WhatsApp" src="{generate_qrcode_svg_data_url(url)}"></a>'
+    link = f'<a class="whatsapp" href="{url}">WhatsApp {number}</a>'
+    return qr, link
 
 
 def _executive(points):
@@ -79,21 +114,21 @@ def report_section(scan: dict, index: int, mode: str, analysis: dict, comparison
         region = f'{mean(p["lat"] for p in points):.4f}, {mean(p["lng"] for p in points):.4f}'
     if scan.get("business_address"):
         region = f'{_label(scan["business_address"], 95)} · {region}'
-    date = _label(str(scan.get("created") or scan["finished"])[:10])
     priorities = "".join(f"<li>{escape(action)}</li>" for action in actions)
-    cta = f"""<aside>{_contact()}<strong>Quer melhorar sua posição no Google Maps e conquistar mais oportunidades comerciais?</strong>
-      <p>Converse com um especialista da ZURI e descubra quais ações podem aumentar sua visibilidade local.</p></aside>"""
-    return f"""<section class="sheet"><header><b>ZURI</b><span>{escape(BRANDING.company_name)} · Smart Grid</span></header>
+    qr, contact_link = _contact()
+    cta = f"""<aside>{qr}<strong>Quer melhorar sua posição no Google Maps e conquistar mais oportunidades comerciais?</strong>
+      <p>Converse com um especialista da ZURI e descubra quais ações podem aumentar sua visibilidade local.</p>{contact_link}</aside>"""
+    return f"""<section class="sheet">{_letterhead("Smart Grid by ZURI")}
       <h1>{title}</h1><h2>{_label(scan["business_name"])}</h2>
-      <p class="context">{_label(scan["keyword"])} · {date} · Região {region}<br>
+      <p class="context">{_label(scan["keyword"])} · Região {region}<br>
       Grade {scan["grid_size"]}×{scan["grid_size"]} · Espaçamento {_metric(scan["spacing_km"], " km")}</p>
       {cards}<div class="map" id="map-{index}"></div>
       <p class="legend"><span>1–3 verde</span><span>4–10 amarelo</span><span>11–20 laranja</span>
       <span>20+ vermelho</span><span>Ø sem resultados</span><span>! falha</span><span>… pendente</span></p>
       <p class="credit"><a href="https://openfreemap.org/">OpenFreeMap</a> · © <a href="https://openmaptiles.org/">OpenMapTiles</a> · Dados © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></p>
-      <h3>Leitura executiva</h3><p>{narrative}</p>
-      <h3>Três prioridades</h3><ol>{priorities}</ol>{cta if mode == "basic" else ""}
-      <footer>{escape(BRANDING.company_name)} · Resultados Google Maps via {_label(scan.get("result_provider") or "fonte registrada")} · {date}</footer>
+      <div class="executive"><div><h3>Leitura executiva</h3><p>{narrative}</p></div>
+      <div><h3>Três prioridades</h3><ol>{priorities}</ol></div></div>{cta if mode == "basic" else ""}
+      {_letterhead_footer(scan)}
       </section>{_advanced(scan, analysis, comparison, cta) if mode == "advanced" else ""}"""
 
 
@@ -116,11 +151,11 @@ def _advanced(scan, analysis, comparison, cta):
         for key in ("category", "url", "phone"):
             first = next((result[key] for result in occurrences if result.get(key)), None)
             if first:
-                info.append(_label(first, 75))
+                info.append(f"<div>{_label(first, 75)}</div>")
         rows.append(f'<tr><td>{_label(rival.get("name"), 80)}</td><td>{_metric(rival.get("solv"), "%")}</td>'
-                    f'<td>{_metric(rival.get("found_pct"), "%")}</td><td>{" · ".join(info) or "—"}</td></tr>')
+                    f'<td>{_metric(rival.get("found_pct"), "%")}</td><td>{"".join(info) or "—"}</td></tr>')
     table = (
-        '<table><thead><tr><th>Empresa</th><th>SoLV</th><th>Presença</th><th>Categoria e contato observado</th></tr></thead>'
+        '<table><colgroup><col class="rival-name"><col class="rival-metric"><col class="rival-metric"><col class="rival-contact"></colgroup><thead><tr><th>Empresa</th><th>SoLV</th><th>Presença</th><th>Categoria e contato observado</th></tr></thead>'
         f'<tbody>{"".join(rows)}</tbody></table>' if rows else '<p>Sem ranking competitivo disponível.</p>'
     )
     history = "Sem pesquisa anterior comparável."
@@ -138,11 +173,11 @@ def _advanced(scan, analysis, comparison, cta):
         for p in opportunities if isinstance(p.get("row"), int) and isinstance(p.get("col"), int)
     )
     interpretation = (analysis.get("interpretation") or {}).get("competition")
-    return f"""<section class="sheet"><header><b>ZURI</b><span>Análise competitiva · {_label(scan["keyword"])}</span></header>
+    return f"""<section class="sheet">{_letterhead("Análise competitiva · " + str(scan["keyword"])[:130])}
       <h2>Indicadores complementares</h2>{cards}<p>* Indicadores experimentais ou descritivos, sem garantia de resultado.</p>
       <h3>Principais concorrentes observados</h3>{table}
-      <h3>Evolução</h3><p>{history}</p>
+      <div class="next-steps"><div><h3>Evolução</h3><p>{history}</p>
       <h3>Oportunidades na grade</h3><p>{areas or "Sem estimativa por ponto disponível."}</p>
       <p>{_label(interpretation, 320)}</p>
-      <h3>Plano de ação</h3><p>Revise as três prioridades da análise executiva, registre as mudanças no perfil e compare uma pesquisa futura com a mesma configuração.</p>
-      {cta}<footer>{escape(BRANDING.company_name)} · Smart Grid</footer></section>"""
+      <h3>Plano de ação</h3><p>Revise as três prioridades da análise executiva, registre as mudanças no perfil e compare uma pesquisa futura com a mesma configuração.</p></div>
+      {cta}</div>{_letterhead_footer(scan)}</section>"""

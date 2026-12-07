@@ -13,6 +13,7 @@ def example_scan(keyword, grid_size=7):
     return {
         "business_name": "Empresa <fixture>", "keyword": keyword,
         "status": "done", "finished": "2026-11-28", "grid_size": grid_size,
+        "created": "2026-11-27T23:30:00-03:00", "result_provider": "dataforseo_live",
         "spacing_km": 1, "total": grid_size ** 2,
         "points": [
             {"lat": point.lat, "lng": point.lng, "rank": (point.row % 7) + 1, "status": "ok"}
@@ -44,6 +45,7 @@ async def test_chromium_report_with_offline_cartography(monkeypatch, tmp_path):
         pytest.skip("requires the pinned MapLibre JS/CSS assets")
     monkeypatch.setenv("GEOGRID_MAP_PROVIDER", "openfreemap")
     monkeypatch.setenv("GEOGRID_MAP_PROVIDER_COMMERCIAL_USE_APPROVED", "true")
+    monkeypatch.delenv("GEOGRID_REPORT_WHATSAPP_URL", raising=False)
     new_page = Browser.new_page
     disable_webgl = False
     style = {
@@ -100,7 +102,19 @@ async def test_chromium_report_with_offline_cartography(monkeypatch, tmp_path):
     db.finish_scan(scan_id, "done", {"arp": 9.5, "atrp": 15.89, "solv": 0, "found_pct": 44.4}, [
         {"cid": "fixture-1", "name": "Concorrente simulado 1", "solv": 100, "found_pct": 100},
     ])
+    db.set_scan_result_provider(scan_id, "dataforseo_live")
     sample = db.get_scan(scan_id)
+    rivals = [
+        {"cid": f"long-{index}", "name": f"Concorrente {index} — Consultoria em Marketing Digital e Comunicação Empresarial",
+         "solv": 100, "found_pct": 100}
+        for index in range(1, 6)
+    ]
+    observations = [
+        {"cid": rival["cid"], "name": rival["name"], "category": "Agência de publicidade, comunicação e marketing digital",
+         "url": f"https://concorrente-{index}.example/servicos/marketing-digital-empresarial",
+         "phone": "+55 (11) 4000-0000"}
+        for index, rival in enumerate(rivals, start=1)
+    ]
 
     for name, size, mode, orientation, expected_pages in (
         ("basico-3x3", 3, "basic", "portrait", 1),
@@ -110,15 +124,21 @@ async def test_chromium_report_with_offline_cartography(monkeypatch, tmp_path):
         ("advanced-retrato", 3, "advanced", "portrait", 2),
         ("advanced-paisagem", 9, "advanced", "landscape", 2),
     ):
+        scan = sample if size == 3 else example_scan("agência de marketing digital", size)
+        if mode == "advanced":
+            scan = {**scan, "competitors": rivals, "points": [
+                {**point, "results": observations} for point in scan["points"]
+            ]}
         response = await server_reports.professional_pdf(
-            [sample if size == 3 else example_scan("agência de marketing digital", size)],
+            [scan],
             mode=mode, orientation=orientation,
         )
         assert response.body.startswith(b"%PDF")
         assert response.headers["cache-control"] == "private, no-store"
-        assert response.body.count(b"/Type /Page\n") == expected_pages
         evidence = os.environ.get("GEOGRID_TEST_PDF_EVIDENCE")
         (Path(evidence) if evidence else tmp_path).joinpath(f"{name}.pdf").write_bytes(response.body)
+        assert response.body.count(b"/Type /Page\n") == expected_pages, name
+        assert b"https://wa.me/5511996919411" in response.body
 
 
     style["sources"]["bad"] = {
@@ -150,6 +170,13 @@ def test_executive_reports_use_observed_data_and_validate_qr(monkeypatch):
     monkeypatch.setenv("GEOGRID_REPORT_WHATSAPP_URL", "https://wa.me/5511996919411")
     html = server_reports._report_html([scan])
     assert "A empresa apareceu em 4 de 9 pontos com ranking válido" in html
+    assert "Fonte: resultados do Google Maps via DataForSEO Live | Pesquisa: 27/11/2026" in html
+    assert 'alt="ZURI Smartech" src="data:image/png;base64,' in html
+    assert "WhatsApp +55 (11) 99691-9411" in html
+    assert "38.597.255/0001-56" in html
+    advanced = server_reports._report_html([{**scan, "result_provider": "dataforseo_standard"}], mode="advanced")
+    assert advanced.count("resultados do Google Maps via DataForSEO Standard") == 2
+    assert "DataForSEO Live" not in advanced
     assert "Top 3 em 0" in html
     assert "15,89" in html and "9,5" in html
     assert 'href="https://wa.me/5511996919411"' in html and "data:image/svg+xml;base64," in html
