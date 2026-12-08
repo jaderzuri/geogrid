@@ -298,3 +298,56 @@ body { background:#0b1720; }
   .hero .form-card .form-explainer { font-size:.7rem; }
   .hero .form-card .submit-button { font-size:.8rem; }
 }
+
+/* P6.1 UX DESKTOP FIX — explicit grid positions prevent layout drift.
+   Keep these rules after legacy hero media rules; cache-busted from HTML. */
+body > .skip-link { position:absolute; z-index:100; top:-100px; left:12px; }
+body > .skip-link:focus { top:8px; }
+.topbar { min-height:72px; padding:10px max(20px,calc((100% - 1160px)/2)); display:flex; align-items:center; gap:24px; }
+.topbar .brand { min-width:0; gap:12px; }
+.topbar .brand .brand-logo { display:block; flex:0 0 auto; width:112px; max-width:112px; height:auto; max-height:46px; object-fit:contain; background:#fff; border-radius:8px; padding:5px; }
+.topbar .brand span { font-size:.78rem; letter-spacing:.05em; }
+.topbar .top-cta { margin-left:auto; flex-shrink:0; }
+.landing-hero { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); grid-template-rows:auto; align-items:center; justify-content:space-between; column-gap:clamp(28px,5vw,70px); row-gap:0; min-height:min(700px,calc(100svh - 72px)); width:min(1160px,calc(100% - 40px)); margin:0 auto; padding:24px 0 35px; }
+.landing-hero > .hero-glow { position:absolute; grid-column:1/-1; z-index:-1; pointer-events:none; }
+.landing-hero > .landing-hero-copy { grid-column:1 !important; grid-row:1 !important; align-self:center; min-width:0; width:100%; margin:0; padding:0; }
+.landing-hero > .landing-hero-form { grid-column:2 !important; grid-row:1 !important; align-self:center; min-width:0; width:100%; max-width:530px; margin:0; }
+.landing-hero-copy h1 { max-width:620px; font-size:clamp(2.9rem,4.4vw,5.25rem); line-height:1.05; margin:15px 0 22px; overflow-wrap:normal; }
+.landing-hero-copy .hero-lead { max-width:535px; font-size:1.09rem; line-height:1.6; }
+.landing-hero-form .form-card { padding:25px; width:100%; min-width:0; }
+.landing-hero-form .field-grid.search-fields { grid-template-columns:minmax(0,1.4fr) minmax(0,.8fr); }
+.landing-hero-form .search-fields > label.wide { grid-column:1/-1; }
+.landing-hero-form .search-fields > details.wide { grid-column:1/-1; }
+.landing-hero-form .search-fields > label:has(input[name="city"]) { grid-column:1; }
+.landing-hero-form .search-fields > label:has(select[name="state"]) { grid-column:2; }
+.form-card .step-indicator { display:flex; gap:5px; flex-wrap:wrap; }
+.form-card .step-indicator span { white-space:nowrap; font-size:.7rem; }
+.form-shell { scroll-margin-top:16px; }
+footer { display:flex; flex-direction:column; gap:6px; align-items:center; font-size:.79rem; line-height:1.5; background:#081821; border-top:1px solid #2a454d; padding:30px 20px; }
+footer strong { color:#d4e6e9; font-size:.83rem; }
+footer span { color:#9caeb6; }
+footer a { color:#8edfcf; }
+@media (max-width:900px) {
+  .landing-hero { grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr); gap:22px; }
+  .landing-hero-copy h1 { font-size:clamp(2.55rem,5vw,3.9rem); }
+  .landing-hero-copy .hero-lead { font-size:.98rem; }
+  .landing-hero-form .form-card { padding:19px; }
+}
+@media (max-width:700px) {
+  .topbar { min-height:58px; padding:8px 14px; }
+  .topbar .brand .brand-logo { width:75px; max-width:75px; max-height:37px; }
+  .topbar .brand span { font-size:.66rem; }
+  .landing-hero { display:flex; flex-direction:column; align-items:stretch; justify-content:flex-start; min-height:0; width:calc(100% - 24px); gap:14px; padding:17px 0 30px; }
+  .landing-hero > .landing-hero-copy { width:100%; order:0; }
+  .landing-hero > .landing-hero-form { width:100%; max-width:100%; order:1; }
+  .landing-hero-copy h1 { font-size:clamp(1.85rem,8.3vw,2.9rem); margin:6px 0 10px; line-height:1.05; }
+  .landing-hero-copy .hero-lead { font-size:.81rem; line-height:1.37; margin:0; }
+  .landing-hero-form .form-card { padding:13px 14px 15px; }
+  .landing-hero-form .form-card h2 { font-size:1.2rem; margin:2px 0 6px; }
+  .landing-hero-form .form-card .form-explainer { font-size:.73rem; margin:0 0 11px; }
+  .landing-hero-form .form-card .step-indicator, .landing-hero-form .form-card .form-eyebrow { display:none; }
+  .landing-hero-form .form-card .search-fields { gap:7px; }
+  .landing-hero-form .form-card input, .landing-hero-form .form-card select { min-height:42px; font-size:16px; }
+  .landing-hero-form .form-card .submit-button { min-height:44px; padding:9px 12px; }
+  footer { padding:28px 14px; font-size:.69rem; }
+}
