@@ -79,7 +79,8 @@ def _report_html(scans: list[dict], mode: str = "basic", orientation: str = "por
         .credit a {{ color:inherit; }}
         .rank {{ width:22px; height:22px; border-radius:50%; text-align:center;
                  line-height:20px; font-size:11px; border:1px solid white; font-weight:bold; background:#e5e7eb; }}
-        aside {{ display:flow-root; padding:8px 10px; background:#edf1e7; break-inside:avoid; }}
+        aside {{ display:flow-root; padding:5px 8px; background:#edf1e7; break-inside:avoid; font-size:11px; line-height:1.2; }}
+        aside p {{ margin:2px 0; }}
         .qr {{ float:right; margin-left:10px; }}
         .qr img {{ display:block; width:64px; }}
         .whatsapp {{ color:#17442e; font-weight:bold; }}
