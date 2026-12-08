@@ -86,17 +86,15 @@
     const title = document.createElement("h3");
     title.textContent = product.name;
     const detail = document.createElement("p");
-    detail.textContent = product.id === "monitor"
-      ? `R$ ${product.price_brl}/mês · contratação assistida, sem recorrência automática`
-      : `${product.grid_size}×${product.grid_size} · ${product.keywords} palavra-chave · R$ ${product.price_brl}`;
+    detail.textContent = `${product.grid_size}×${product.grid_size} pontos · ${product.keywords} palavra-chave`;
     const availability = document.createElement("p");
     availability.textContent = product.available
-      ? "Disponível apenas em homologação simulada"
+      ? "Disponível em ambiente de simulação, sem cobrança"
       : product.assisted_request_enabled
-        ? "Disponível para solicitação de atendimento assistido, sem checkout ou processamento automático"
+        ? "Solicite uma avaliação assistida à equipe ZURI"
       : product.id === "express" && config?.real_express_enabled
-        ? "Disponível via fila n8n Standard Normal, após as aprovações configuradas"
-        : "Indisponível até a configuração e aprovação necessárias";
+        ? "Disponível por fila controlada, sujeito a limites e disponibilidade"
+        : "A execução automática ainda não foi liberada";
     card.append(title, detail, availability);
     return card;
   };
@@ -105,11 +103,11 @@
     const catalog = byId("product-catalog");
     catalog.replaceChildren();
     const heading = document.createElement("h2");
-    heading.textContent = "Produtos experimentais";
+    heading.textContent = "Modalidades de diagnóstico";
     catalog.append(heading);
     const grid = document.createElement("div");
     grid.className = "product-grid";
-    for (const product of Object.values(products)) grid.append(productCard(product));
+    for (const product of Object.values(products).filter(item => item.id === "express")) grid.append(productCard(product));
     catalog.append(grid);
   };
 
@@ -387,14 +385,17 @@
       && landing.privacy_policy_version
     ) {
       byId("environment-note").textContent = commercial.simulator_enabled
-        ? "Homologação · dados sintéticos"
-        : "Express · fila n8n Standard Normal";
+        ? "Ambiente de teste · dados simulados"
+        : "Diagnóstico Express · fila controlada";
+      byId("operational-disclosure").textContent = commercial.simulator_enabled
+        ? "Este ambiente usa resultados simulados para homologação. Nenhuma consulta paga é executada."
+        : "A consulta utiliza dados de fornecedores externos e é processada por fila, conforme os limites operacionais da ZURI. Resultados variam por localização e data.";
       byId("search-button").disabled = false;
       restoreCapability();
     } else {
       byId("commercial-unavailable").hidden = false;
       byId("commercial-unavailable").textContent =
-        "A jornada está bloqueada. Configure campanha e política; o caminho real também exige todas as aprovações de fornecedor, armazenamento, orçamento e n8n.";
+        "A solicitação automática está temporariamente indisponível. Entre em contato com a ZURI para atendimento assistido.";
       byId("search-button").disabled = true;
     }
   }).catch(() => {
