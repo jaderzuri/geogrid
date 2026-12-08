@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b1720">
-  <meta name="description" content="Encontre sua empresa e consulte um diagnóstico local em ambiente de homologação.">
+  <meta name="description" content="Descubra como sua empresa aparece no Google Maps. Identifique seu perfil, solicite um diagnóstico de presença local e acompanhe a análise Smart Grid by ZURI.">
   <title>Smart Grid by ZURI | Diagnóstico local</title>
   <link rel="stylesheet" href="/static/landing.css">
   <script src="/static/commercial.js" defer></script>
@@ -12,7 +12,7 @@
 <body>
   <header class="topbar">
     <a class="brand" href="/landing" aria-label="Smart Grid by ZURI">
-      <span class="brand-mark" aria-hidden="true">Z</span>
+      <img class="brand-logo" src="/static/branding/zuri-smartech.png" alt="Logotipo ZURI Smartech">
       <span>SMART GRID <b>by ZURI</b></span>
     </a>
     <span class="top-note" id="environment-note">Diagnóstico local</span>
@@ -20,22 +20,24 @@
 
   <main class="hero">
     <section class="intro">
-      <p class="eyebrow">VISIBILIDADE LOCAL, COM DADOS</p>
-      <h1>Como sua empresa aparece na sua região?</h1>
-      <p class="lead">Encontre a empresa correta, confirme a identidade e acompanhe uma simulação de diagnóstico geográfico.</p>
+      <p class="eyebrow">SMART GRID BY ZURI · VISIBILIDADE LOCAL</p>
+      <h1>Seu concorrente aparece no Google. <span class="accent">E você?</span></h1>
+      <p class="lead">Descubra como sua empresa é encontrada no Google Maps em diferentes pontos da região e identifique oportunidades de conquistar mais clientes.</p>
       <ul class="benefits">
-        <li>Escolha explícita entre empresas homônimas</li>
-        <li>Grade Express 3×3 e opção Professional 7×7</li>
-        <li>Relatório e status protegidos por uma capability privada</li>
+        <li>Localize e confirme seu estabelecimento no Google Maps</li>
+        <li>Solicite uma análise geográfica das buscas pelo seu serviço</li>
+        <li>Acompanhe o diagnóstico e converse com a ZURI sobre os resultados</li>
       </ul>
-      <p class="privacy-note">Esta experiência de homologação usa empresas e resultados sintéticos. Nenhuma consulta paga ou checkout real é realizado.</p>
+      <p class="privacy-note" id="operational-disclosure">As pesquisas reais dependem de disponibilidade e aprovação operacional. Os resultados observados variam por data, localização e palavra-chave. Não garantimos posições no Google.</p>
       <p id="commercial-unavailable" class="message error" role="status" hidden></p>
       <section id="product-catalog" aria-label="Produtos comerciais"></section>
     </section>
 
     <section class="form-card" aria-labelledby="search-title">
+      <div class="step-indicator" aria-label="Etapas do diagnóstico"><span class="current">1 · Localizar</span><span>2 · Confirmar</span><span>3 · Solicitar</span></div>
       <p class="eyebrow">ETAPA 1 · LOCALIZAR</p>
-      <h2 id="search-title">Encontre sua empresa</h2>
+      <h2 id="search-title">Encontre sua empresa no Google</h2>
+      <p class="form-explainer">Informe o nome e a cidade. Antes de enviar qualquer solicitação, você confirmará o estabelecimento correto.</p>
       <form id="search-form">
         <div class="field-grid">
           <label>Nome da empresa
@@ -76,6 +78,7 @@
       <section id="lead-section" hidden>
         <p class="eyebrow" id="lead-eyebrow">ETAPA 2 · CONFIRMAR</p>
         <h3 id="lead-title">Seus dados de contato</h3>
+        <p class="form-explainer">Usaremos estes dados para identificar sua solicitação e informar o andamento do diagnóstico.</p>
         <p id="selected-business"></p>
         <form id="lead-form">
           <input name="business_name" type="hidden">
@@ -111,6 +114,7 @@
 
       <section id="progress-section" hidden aria-live="polite">
         <h3 id="progress-title">Diagnóstico em preparação</h3>
+        <p class="form-explainer">Você pode retornar a esta página no mesmo navegador para consultar o andamento. O envio automático pelo CRM será integrado em uma próxima etapa.</p>
         <p id="progress-message"></p>
         <button id="refresh-button" class="submit-button" type="button">Atualizar andamento</button>
       </section>
@@ -126,6 +130,6 @@
       </section>
     </section>
   </main>
-  <footer>© Smart Grid by ZURI · Homologação comercial com dados sintéticos.</footer>
+  <footer>© Smart Grid by ZURI · Agência ZURI — Inteligência e Gestão em Comunicação, Marketing e Vendas · <a href="https://zurismartech.com.br" rel="noopener noreferrer">zurismartech.com.br</a></footer>
 </body>
 </html>
