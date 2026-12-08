@@ -615,3 +615,21 @@
     }
   }
 }
+
+@media print {
+  @page { size: A4 portrait; margin: 12mm; }
+  html, body, main { width: auto !important; height: auto !important; }
+  #map, #mapTileStatus, .panel-toggle { display: none !important; }
+  #printMap { margin: 4pt 0; break-inside: avoid; }
+  #printMap img { display: block; width: 100%; max-height: 66mm; object-fit: contain; }
+  #printMap figcaption { font-size: 8pt; }
+  .print-map-ready #printMap, #printMapUnavailable { display: block; }
+  .print-map-ready #printMapUnavailable { display: none; }
+  #scanBody.hidden, #compBody.hidden { display: block !important; }
+  #scanBody, #compBody { overflow: visible; }
+}
+@media print {
+  #scanCard, #compCard { break-before: auto; break-inside: auto; padding: 6pt !important; }
+  #compCard { margin-top: 5pt !important; }
+  .analysis-basic #compBody :is(th, td):nth-child(2) { width: 48%; }
+}

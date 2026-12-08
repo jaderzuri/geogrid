@@ -373,6 +373,11 @@ def test_partial_scan_keeps_point_states_visible_in_pdf_print_view(help_page):
     assert any('class="pin rx"' in item for item in marker_html)
     assert any('class="pin pending"' in item for item in marker_html)
 
+    help_page.evaluate('''preparePrintMap = () => {
+      document.querySelector('#printMap img').src =
+        document.createElement('canvas').toDataURL();
+      document.body.classList.add('print-map-ready');
+    }''')
     help_page.locator("#printBtn").click()
     help_page.wait_for_function("window.__printCalls >= 1")
     help_page.emulate_media(media="print")
@@ -402,14 +407,8 @@ def test_real_ui_injects_branding_and_a4_print_dimensions(help_page):
 
     help_page.emulate_media(media="print")
     assert intro.evaluate("(el) => getComputedStyle(el).display") != "none"
-    dimensions = help_page.locator("#map").evaluate(
-        """(el) => ({
-          width: el.getBoundingClientRect().width,
-          height: el.getBoundingClientRect().height,
-        })"""
-    )
-    assert dimensions["width"] == pytest.approx(267 * 96 / 25.4, abs=1)
-    assert dimensions["height"] == pytest.approx(420 * 96 / 72, abs=1)
+    expect(help_page.locator("#map")).to_be_hidden()
+    expect(help_page.locator("#printMapUnavailable")).to_be_visible()
 
 
 def test_large_grid_uses_compact_centered_markers_in_print(help_page):
@@ -480,13 +479,10 @@ def test_large_grid_uses_compact_centered_markers_in_print(help_page):
     assert marker_data["sizes"]
     assert all(size == [24, 24] for size in marker_data["sizes"])
 
+    previous_calls = help_page.evaluate("window.testMapCalls.length")
     help_page.emulate_media(media="print")
     help_page.evaluate("window.dispatchEvent(new Event('beforeprint'))")
-    assert help_page.evaluate("window.testMapCalls.at(-1)") == [
-        "panTo",
-        [-23.5, -46.6],
-        {"animate": False},
-    ]
+    assert help_page.evaluate("window.testMapCalls.length") == previous_calls
 
 
 def test_diagnostic_page_requires_capability_before_showing_private_report(help_page):
@@ -852,7 +848,7 @@ def test_unavailable_map_blocks_manual_print(help_page):
           document.querySelector("#printBtn").click();
         }
     """)
-    expect(help_page.locator("#mapTileStatus")).to_have_text("Falha de cartografia simulada")
+    expect(help_page.locator("#mapTileMessage")).to_have_text("Falha de cartografia simulada")
     assert help_page.evaluate("window.printed === undefined")
 
 

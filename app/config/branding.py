@@ -33,6 +33,8 @@ class BrandingConfig(NamedTuple):
     cta_title: str = "Sua empresa pode conquistar mais visibilidade no Google"
     cta_description: str = "Conheça as soluções de otimização e posicionamento digital da ZURI."
     
+    report_accent: str = "#556B2F"
+
     # Estilo
     footer_font: str = "Arial, sans-serif"
     footer_font_size: str = "9px"
