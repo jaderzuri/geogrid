@@ -43,17 +43,20 @@ def test_p61_html_has_safe_privacy_and_accessible_feedback():
     assert 'rel="noopener noreferrer"' in html
     assert 'type="checkbox" required' in html
 
-def test_p61_conversion_story_has_form_at_first_page_break():
+def test_p61_conversion_story_has_form_in_first_viewport():
     html = (STATIC / "landing.html").read_text(encoding="utf-8")
     css = (STATIC / "landing.css").read_text(encoding="utf-8")
     hero = html.index('id="hero-title"')
     conversion = html.index('id="diagnostico"')
     search_form = html.index('id="search-form"')
     example = html.index('id="exemplos"')
-    assert hero < conversion < search_form < example
+    assert hero < search_form < conversion < example
     assert 'href="#diagnostico"' in html
     assert 'id="conversion-title"' in html
-    assert 'min-height:min(790px,calc(100svh - 72px))' in css
+    assert 'min-height:min(710px,calc(100svh - 66px))' in css
+    assert 'display:flex; flex-direction:column; align-items:stretch;' in css
+    assert 'class="advanced-fields wide"' in html
+    assert 'class="heatmap-showcase"' in html
 
 
 def test_p61_heatmap_report_and_brand_are_labeled_honestly():
