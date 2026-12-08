@@ -375,7 +375,11 @@
     privacyConfig = landing;
     products = Object.fromEntries((commercial.products || []).map(item => [item.id, item]));
     renderCatalog();
-    if (landing.privacy_policy_url) byId("privacy-link").href = landing.privacy_policy_url;
+    if (landing.privacy_policy_url) {
+      byId("privacy-link").href = landing.privacy_policy_url;
+      const footerPolicy = byId("footer-policy");
+      if (footerPolicy) footerPolicy.href = landing.privacy_policy_url;
+    }
     const journeyEnabled =
       commercial.simulator_enabled || commercial.real_express_enabled;
     if (
