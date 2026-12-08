@@ -42,3 +42,28 @@ def test_p61_html_has_safe_privacy_and_accessible_feedback():
     assert 'aria-live="polite"' in html
     assert 'rel="noopener noreferrer"' in html
     assert 'type="checkbox" required' in html
+
+def test_p61_conversion_story_has_form_at_first_page_break():
+    html = (STATIC / "landing.html").read_text(encoding="utf-8")
+    css = (STATIC / "landing.css").read_text(encoding="utf-8")
+    hero = html.index('id="hero-title"')
+    conversion = html.index('id="diagnostico"')
+    search_form = html.index('id="search-form"')
+    example = html.index('id="exemplos"')
+    assert hero < conversion < search_form < example
+    assert 'href="#diagnostico"' in html
+    assert 'id="conversion-title"' in html
+    assert 'min-height:min(790px,calc(100svh - 72px))' in css
+
+
+def test_p61_heatmap_report_and_brand_are_labeled_honestly():
+    html = (STATIC / "landing.html").read_text(encoding="utf-8")
+    assert 'class="mini-heatmap"' in html
+    assert 'class="report-mock"' in html
+    assert 'Exemplo ilustrativo' in html
+    assert 'Modelo demonstrativo' in html
+    assert 'não representam resultados de um cliente específico' in html
+    assert 'Não basta aparecer.' in html
+    assert 'Seja desejado. Seja escolhido. Seja rentável.' in html
+    assert 'Visibilidade, Credibilidade e Rentabilidade' in html
+    assert 'Comunicação, Marketing, Tecnologia e Vendas' in html
