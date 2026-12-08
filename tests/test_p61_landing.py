@@ -29,7 +29,7 @@ def test_p61_landing_keeps_existing_backend_contract():
 
 def test_p61_does_not_claim_public_pdf_delivery():
     html = (STATIC / "landing.html").read_text(encoding="utf-8")
-    assert "Seu concorrente aparece no Google" in html
+    assert "Você ou seu concorrente?" in html
     assert "/static/branding/zuri-smartech.png" in html
     assert "envio automático pelo CRM será integrado" in html
     assert "Nenhuma consulta paga" not in html  # real mode may be enabled by gate
@@ -54,6 +54,11 @@ def test_p61_conversion_story_has_form_in_first_viewport():
     assert 'href="#diagnostico"' in html
     assert 'id="conversion-title"' in html
     assert 'min-height:min(710px,calc(100svh - 66px))' in css
+    assert 'grid-column:1 !important; grid-row:1 !important' in css
+    assert 'grid-column:2 !important; grid-row:1 !important' in css
+    assert 'class="hero landing-hero"' in html
+    assert 'class="form-shell landing-hero-form"' in html
+    assert '/static/landing.css?v=p61-ux-desktop-20261208b' in html
     assert 'display:flex; flex-direction:column; align-items:stretch;' in css
     assert 'class="advanced-fields wide"' in html
     assert 'class="heatmap-showcase"' in html
@@ -70,3 +75,11 @@ def test_p61_heatmap_report_and_brand_are_labeled_honestly():
     assert 'Seja desejado. Seja escolhido. Seja rentável.' in html
     assert 'Visibilidade, Credibilidade e Rentabilidade' in html
     assert 'Comunicação, Marketing, Tecnologia e Vendas' in html
+
+def test_p61_uses_official_zuri_contact_details_from_reference():
+    html = (STATIC / "landing.html").read_text(encoding="utf-8")
+    assert "38.597.255/0001-56" in html
+    assert "Av. Engenheiro Luís Carlos Berrini, 1681" in html
+    assert "04571-011" in html
+    assert "5511996919411" in html
+    assert "Seus dados são tratados conforme a LGPD." in html
