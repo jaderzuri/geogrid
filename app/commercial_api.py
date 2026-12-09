@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, StrictBool
 
-from . import business_finder, commercial_store, db, main, prospecting
+from . import business_finder, commercial_store, db, express_reports, main, prospecting
 from .business_finder import (
     BusinessConfirmIn,
     BusinessDiagnosticIn,
@@ -445,6 +445,7 @@ def _public_diagnostic(diagnostic: dict) -> dict:
         "keyword": diagnostic["keyword"],
         "status": "cancelled" if notice == "cancelled" else status,
         "queue_notice": notice,
+        "basic_pdf_status": express_reports.report_state(diagnostic["id"]) if diagnostic["product_id"] == "express" else None,
         "progress": scan.get("progress", 0) if scan else 0,
         "total": scan.get("total", diagnostic["grid_size"] ** 2) if scan else diagnostic["grid_size"] ** 2,
     }
@@ -1050,6 +1051,25 @@ async def commercial_status(lead_id: uuid.UUID, body: CommercialCapabilityIn, re
             for order in commercial_store.list_orders_for_lead(str(lead_id))
         ],
     }
+
+
+@router.post("/api/commercial/diagnostics/{diagnostic_id}/report/basic.pdf")
+async def download_express_basic_pdf(
+    diagnostic_id: uuid.UUID, body: CommercialCapabilityIn, request: Request,
+):
+    _check_origin(request)
+    await _check_rate_limit(request, "report")
+    lead = _check_capability(str(body.lead_id), body.status_token)
+    row = express_reports.read_pdf(str(diagnostic_id), lead["id"])
+    if row is None:
+        raise HTTPException(404, "Completed Express diagnostic not found")
+    if row["status"] != "ready":
+        raise HTTPException(409, "Basic PDF is not ready")
+    return Response(row["pdf"], media_type="application/pdf", headers={
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": 'attachment; filename="smart-grid-basic.pdf"',
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.post("/api/commercial/diagnostics/{diagnostic_id}/report")

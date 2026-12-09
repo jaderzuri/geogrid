@@ -141,6 +141,36 @@ async def test_chromium_report_with_offline_cartography(monkeypatch, tmp_path):
         assert b"https://wa.me/5511996919411" in response.body
 
 
+    from uuid import uuid4
+
+    from app import commercial_store, express_reports
+
+    lead, _ = commercial_store.create_lead(
+        {
+            "request_id": str(uuid4()), "lead_type": "confirmed", "business_confirmed": True,
+            "search_request_id": str(uuid4()), "business_name": "Fixture", "city": "São Paulo",
+            "state": "SP", "address": None, "google_maps_url": None, "contact_name": "Fixture",
+            "email": "fixture@example.test", "whatsapp": "+5511990000000", "campaign_id": "fixture",
+            "privacy_policy_version": "fixture", "marketing_consent": False,
+        },
+        payload_hash="fixture", status_token_hash="a" * 64, confirmation_token_hash=None,
+    )
+    request_id = str(uuid4())
+    commercial_store.reserve_diagnostic(
+        diagnostic_id=str(uuid4()), request_id=request_id, request_hash="fixture",
+        lead_id=lead["id"], product_id="express", grid_size=3, keyword=sample["keyword"],
+    )
+    diagnostic, _ = commercial_store.create_diagnostic(
+        request_id=request_id, request_hash="fixture", lead_id=lead["id"], product_id="express",
+        business_id=business_id, scan_id=scan_id, grid_size=3, keyword=sample["keyword"],
+    )
+    db.set_scan_result_provider(scan_id, "simulator")
+    assert await express_reports.process_one()
+    published = express_reports.read_pdf(diagnostic["id"], lead["id"])
+    assert published["status"] == "ready"
+    assert published["pdf"].count(b"/Type /Page\n") == 1
+    assert not await express_reports.process_one()
+
     style["sources"]["bad"] = {
         "type": "raster", "tiles": ["https://tiles.openfreemap.org/test/{z}/{x}/{y}.png"],
         "tileSize": 256,

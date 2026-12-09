@@ -926,3 +926,82 @@ def test_periodic_express_reconciliation_concurrent_postgresql(abandoned_express
     after = commercial_store.get_diagnostic_by_request(request_id)
     assert after["queue_settled_at"] and after["status"] == "failed"
     assert express_reconciler.reconcile_batch(dsn) == ("", 0, 0)
+
+
+def test_express_basic_pdf_generation_and_private_download(api, monkeypatch):
+    from fastapi import Response
+
+    from app import express_reports
+
+    monkeypatch.setenv("GEOGRID_EXPRESS_BASIC_PDF_ENABLED", "true")
+    _, _, lead = _start_express(api)
+    diagnostic_id = _wait_for_status(api, lead, "express")["diagnostic_id"]
+    path = f"/api/commercial/diagnostics/{diagnostic_id}/report/basic.pdf"
+    capability = {key: lead[key] for key in ("lead_id", "status_token")}
+    assert api.post(path, json=capability).status_code == 409
+
+    rendered = []
+
+    async def render(scans):
+        rendered.append(scans[0]["id"])
+        assert scans[0]["status"] == "done" and len(scans[0]["points"]) == 9
+        await asyncio.sleep(0.01)
+        return Response(b"%PDF-1.4 synthetic", media_type="application/pdf")
+
+    async def compete():
+        return await asyncio.gather(express_reports.process_one(), express_reports.process_one())
+
+    monkeypatch.setattr(express_reports.server_reports, "basic_pdf", render)
+    assert sorted(asyncio.run(compete())) == [False, True]
+    assert len(rendered) == 1
+    for _ in range(2):
+        response = api.post(path, json=capability)
+        assert response.status_code == 200
+        assert response.content.startswith(b"%PDF-")
+        assert "no-store" in response.headers["cache-control"]
+        assert response.headers["content-type"] == "application/pdf"
+    assert api.post(path, json={**capability, "status_token": "0" * 64}).status_code == 404
+    _, _, _, other = _confirmed_flow(api)
+    other_capability = {key: other[key] for key in ("lead_id", "status_token")}
+    assert api.post(path, json=other_capability).status_code == 404
+    assert _wait_for_status(api, lead, "express")["basic_pdf_status"] == "ready"
+
+
+def test_express_report_expired_claim_is_fenced(api):
+    from app import express_reports
+
+    _, _, lead = _start_express(api)
+    diagnostic_id = _wait_for_status(api, lead, "express")["diagnostic_id"]
+    first = express_reports.claim_report()
+    assert first[0] == diagnostic_id
+    assert express_reports.claim_report() is None
+    with db.connect() as connection:
+        connection.execute("UPDATE express_basic_reports SET retry_after = 0 WHERE diagnostic_id = ?", (diagnostic_id,))
+    second = express_reports.claim_report()
+    assert second[0] == diagnostic_id and second[3] == 2
+    assert not express_reports.finish_report(diagnostic_id, first[2], first[3], b"%PDF-1.4 stale")
+    assert express_reports.finish_report(diagnostic_id, second[2], second[3], b"%PDF-1.4 current")
+    assert express_reports.claim_report() is None
+
+
+def test_express_pdf_worker_runs_on_application_startup(api, monkeypatch):
+    from fastapi import Response
+
+    from app import express_reports
+
+    _, _, lead = _start_express(api)
+    diagnostic = _wait_for_status(api, lead, "express")
+
+    async def render(scans):
+        assert len(scans[0]["points"]) == 9
+        return Response(b"%PDF-1.4 worker fixture", media_type="application/pdf")
+
+    monkeypatch.setattr(express_reports.server_reports, "basic_pdf", render)
+    monkeypatch.setenv("GEOGRID_EXPRESS_BASIC_PDF_ENABLED", "true")
+    with TestClient(main.app):
+        for _ in range(100):
+            if express_reports.report_state(diagnostic["diagnostic_id"]) == "ready":
+                break
+            time.sleep(0.02)
+        else:
+            pytest.fail("The application worker did not generate the Basic PDF")
