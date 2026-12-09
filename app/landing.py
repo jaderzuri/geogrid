@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, StrictBool
 
-from .commercial import landing_diagnostics_gate, product_catalog
+from .commercial import _enabled, landing_diagnostics_gate, product_catalog
 
 router = APIRouter(tags=["landing"])
 STATIC = Path(__file__).parent / "static"
@@ -380,6 +380,13 @@ def landing_config(request: Request):
 async def submit_lead(lead: LeadSubmission, request: Request):
     _check_origin(request)
     await _check_rate_limit(request, "leads")
+    if _enabled(os.environ.get("ZURI_N8N_EXPRESS_PIPELINE_ENABLED")):
+        raise HTTPException(status_code=409, detail="Use the confirmed commercial Express flow")
+    result = await enqueue_landing_lead(lead)
+    return JSONResponse(status_code=202, content=result)
+
+
+async def enqueue_landing_lead(lead: LeadSubmission) -> dict:
     if not landing_diagnostics_gate()["enabled"]:
         raise HTTPException(
             status_code=503,
@@ -387,16 +394,13 @@ async def submit_lead(lead: LeadSubmission, request: Request):
         )
     payload = _normalize_lead(lead)
     if payload["website"]:
-        return JSONResponse(
-            status_code=202,
-            content={
-                "accepted": True,
-                "request_id": payload["request_id"],
-                "status": "queued",
-                "duplicate": False,
-                "status_token": payload["status_token"],
-            },
-        )
+        return {
+            "accepted": True,
+            "request_id": payload["request_id"],
+            "status": "queued",
+            "duplicate": False,
+            "status_token": payload["status_token"],
+        }
     upstream = await _post_to_n8n(
         _configured_url("ZURI_N8N_LEADS_WEBHOOK_URL"),
         payload,
@@ -410,16 +414,15 @@ async def submit_lead(lead: LeadSubmission, request: Request):
     duplicate = bool(upstream.get("duplicate", False))
     if duplicate and saved_id != payload["request_id"]:
         raise HTTPException(status_code=409, detail="A matching request already exists")
-    return JSONResponse(
-        status_code=202,
-        content={
-            "accepted": True,
-            "request_id": saved_id,
-            "status": str(upstream.get("status", "queued")),
-            "duplicate": duplicate,
-            "status_token": payload["status_token"],
-        },
-    )
+    if saved_id != payload["request_id"]:
+        raise HTTPException(status_code=502, detail="Lead service returned an invalid receipt")
+    return {
+        "accepted": True,
+        "request_id": saved_id,
+        "status": upstream.get("status"),
+        "duplicate": duplicate,
+        "status_token": payload["status_token"],
+    }
 
 
 @router.post("/api/landing/status/{request_id}")

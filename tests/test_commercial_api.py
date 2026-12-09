@@ -510,6 +510,8 @@ def test_real_express_uses_confirmed_place_and_idempotent_n8n_request(api, monke
         "https://n8n.example.test/webhook/express",
     )
 
+    monkeypatch.setenv("ZURI_N8N_STATUS_WEBHOOK_URL", "https://n8n.example.test/webhook/status")
+
     search = {
         "request_id": str(uuid.uuid4()),
         "business_name": "Café Lume",
@@ -566,11 +568,15 @@ def test_real_express_uses_confirmed_place_and_idempotent_n8n_request(api, monke
 
     submitted = []
 
-    async def accept_n8n(lead, request):
-        submitted.append((lead, request))
-        return {"accepted": True, "status": "queued"}
+    async def accept_n8n(lead):
+        submitted.append(lead)
+        if len(submitted) == 1:
+            raise commercial_api.HTTPException(503, "receipt lost")
+        if len(submitted) == 2:
+            return {"accepted": True, "status": "unknown", "duplicate": True}
+        return {"accepted": True, "status": "queued", "duplicate": True}
 
-    monkeypatch.setattr(commercial_api, "submit_landing_lead", accept_n8n)
+    monkeypatch.setattr(commercial_api, "enqueue_landing_lead", accept_n8n)
     diagnostic_payload = {
         "request_id": str(uuid.uuid4()),
         "lead_id": lead_response.json()["lead_id"],
@@ -582,28 +588,59 @@ def test_real_express_uses_confirmed_place_and_idempotent_n8n_request(api, monke
         "confirmed": True,
     }
     response = api.post("/api/commercial/diagnostics", json=diagnostic_payload)
+    assert response.status_code == 503
+    assert commercial_store.get_diagnostic_by_request(diagnostic_payload["request_id"])["status"] == "reserved"
+    response = api.post("/api/commercial/diagnostics", json=diagnostic_payload)
+    assert response.status_code == 502
+    held = commercial_store.get_diagnostic_by_request(diagnostic_payload["request_id"])
+    assert held["status"] == "reserved" and held["queue_settled_at"] is None
+    with monkeypatch.context() as expired:
+        expired.setattr(business_finder.time, "time", lambda: 2_000_000_000)
+        response = api.post("/api/commercial/diagnostics", json=diagnostic_payload)
     assert response.status_code == 202
     assert response.json()["data_mode"] == "standard_normal"
     assert response.json()["queued_via"] == "n8n"
     assert response.json()["diagnostic"]["status"] == "queued"
-    assert submitted[0][0].google_maps_url.endswith(
+    assert submitted[0].google_maps_url.endswith(
         "query_place_id=ChIJConfirmedPlace123"
     )
-    assert submitted[0][0].keyword == diagnostic_payload["keyword"]
-    assert submitted[0][0].status_token == status_token
+    assert submitted[0].keyword == diagnostic_payload["keyword"]
+    assert submitted[0].status_token == status_token
     repeated = api.post(
         "/api/commercial/diagnostics",
         json=diagnostic_payload,
     )
     assert repeated.status_code == 202
     assert repeated.json()["duplicate"] is True
-    assert len(submitted) == 1
+    assert len(submitted) == 3
+    assert submitted[0] == submitted[1] == submitted[2]
     with db.connect() as connection:
         consumed = connection.execute(
             "SELECT request_id FROM business_finder_confirmations WHERE nonce_hash = ?",
             (nonce_hash,),
         ).fetchone()
     assert consumed["request_id"] == diagnostic_payload["request_id"]
+
+    queue_state = "claimed"
+
+    async def queue_status(url, payload):
+        assert payload == {"request_id": diagnostic_payload["request_id"], "status_token": status_token}
+        return {"authorized": True, "request_id": payload["request_id"], "status": queue_state}
+
+    monkeypatch.setattr(commercial_api, "_post_to_n8n", queue_status)
+    status_path = f"/api/commercial/leads/{diagnostic_payload['lead_id']}/status"
+    capability = {"lead_id": diagnostic_payload["lead_id"], "status_token": status_token}
+    assert api.post(status_path, json=capability).json()["diagnostics"][0]["status"] == "running"
+    for queue_state, notice in (
+        ("submission_uncertain", "submission_uncertain"),
+        ("budget_blocked", "budget_blocked"),
+        ("manual_review", "manual_review"),
+        ("unknown-status", "unrecognized_queue_state"),
+        ("failed", "financial_confirmation_pending"),
+    ):
+        diagnostic = api.post(status_path, json=capability).json()["diagnostics"][0]
+        assert diagnostic["status"] == "running"
+        assert diagnostic["queue_notice"] == notice
 
     external_headers = {
         "Authorization": "Bearer test-external-token",
@@ -746,3 +783,146 @@ def test_real_express_uses_confirmed_place_and_idempotent_n8n_request(api, monke
     )
     assert payment_response.status_code == 503
     assert payment_response.json()["detail"]["category"] == "SIMULATOR_DISABLED"
+
+
+def test_express_reservations_serialize_business_dedup_and_queue_capacity(api, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv("ZURI_COMMERCIAL_PENDING_DIAGNOSTICS_LIMIT", "2")
+    base = _confirmed_flow(api)[3]["lead_id"]
+    with db.connect() as connection:
+        row = dict(connection.execute("SELECT * FROM commercial_leads WHERE id = ?", (base,)).fetchone())
+        lead_ids = [base]
+        for index in range(1, 4):
+            clone = {**row, "id": str(uuid.uuid4()), "request_id": str(uuid.uuid4()),
+                     "status_token_hash": uuid.uuid4().hex * 2,
+                     "email": f"contact{index}@example.test", "whatsapp": f"+55114000000{index}"}
+            columns = ", ".join(clone)
+            parameters = ", ".join("?" for _ in clone)
+            connection.execute(f"INSERT INTO commercial_leads ({columns}) VALUES ({parameters})", tuple(clone.values()))
+            lead_ids.append(clone["id"])
+
+    def reserve(index, place):
+        nonce = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        db.create_business_finder_confirmation(nonce, int(time.time()) + 600)
+        return commercial_store.reserve_diagnostic(
+            diagnostic_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()), request_hash=f"hash-{index}",
+            lead_id=lead_ids[index], product_id="express", grid_size=3, keyword="cafeteria",
+            confirmed_provider_id="google_places", confirmed_reference_id=place, confirmation_nonce_hash=nonce,
+        )[0]
+
+    with ThreadPoolExecutor(2) as pool:
+        jobs = [pool.submit(reserve, index, "ChIJSamePlace") for index in (0, 1)]
+        queued = []
+        for job in jobs:
+            try:
+                queued.append(job.result())
+            except commercial_store.CommercialConflictError as error:
+                assert str(error) == "this business already has an Express request"
+
+    assert len(queued) == 1
+    commercial_store.reconcile_express_queue(queued[0]["request_id"], "queued")
+    with db.connect() as connection:
+        connection.execute("UPDATE commercial_diagnostics SET status = 'failed', created_at = '2020-01-01' "
+                           "WHERE request_id = ?", (queued[0]["request_id"],))
+    losing_index = 1 - lead_ids.index(queued[0]["lead_id"])
+    with pytest.raises(commercial_store.CommercialConflictError, match="business already"):
+        reserve(losing_index, "ChIJSamePlace")
+    reserve(2, "ChIJOtherPlace")
+    with pytest.raises(commercial_store.CommercialCapacityError):
+        reserve(3, "ChIJThirdPlace")
+    commercial_store.reconcile_express_queue(queued[0]["request_id"], "failed", settled=True)
+    reserve(3, "ChIJThirdPlace")
+
+
+@pytest.fixture
+def abandoned_express(api):
+    lead = _confirmed_flow(api)[3]
+    request_id = str(uuid.uuid4())
+    with db.connect() as connection:
+        connection.execute(
+            "INSERT INTO commercial_diagnostics (id, request_id, request_hash, lead_id, product_id, "
+            "grid_size, keyword, status, created_at, confirmed_provider_id, confirmed_reference_id) "
+            "VALUES (?, ?, 'fixture', ?, 'express', 3, 'fixture', 'reserved', ?, 'google_places', 'fixture-place')",
+            (str(uuid.uuid4()), request_id, lead["lead_id"], db.now()),
+        )
+    return request_id, hashlib.sha256(lead["status_token"].encode()).hexdigest()
+
+
+def test_periodic_express_keeps_reservation_on_timeout_or_missing_row(abandoned_express, monkeypatch):
+    from app import express_reconciler
+
+    request_id, digest = abandoned_express
+
+    class Queue:
+        def execute(self, query, args):
+            assert args == ([request_id], [digest])
+            if timeout:
+                raise express_reconciler.psycopg.errors.QueryCanceled("synthetic timeout")
+            return self
+
+        def fetchall(self):
+            return []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(express_reconciler.psycopg, "connect", lambda *args, **kwargs: Queue())
+    timeout = True
+    with pytest.raises(express_reconciler.psycopg.errors.QueryCanceled):
+        express_reconciler.reconcile_batch("isolated")
+    timeout = False
+    assert express_reconciler.reconcile_batch("isolated") == (request_id, 1, 0)
+    assert express_reconciler.reconcile_batch("isolated", request_id) == ("", 0, 0)
+    assert commercial_store.get_diagnostic_by_request(request_id)["queue_settled_at"] is None
+
+
+def test_periodic_express_reconciliation_concurrent_postgresql(abandoned_express):
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    import psycopg
+
+    from app import express_reconciler
+
+    dsn = os.environ.get("GEOGRID_TEST_LIVE_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("requires disposable PostgreSQL migrated through 014")
+    request_id, digest = abandoned_express
+    with psycopg.connect(dsn) as pg:
+        pg.execute(
+            "INSERT INTO geogrid_requests (request_id, idempotency_key, payload_fingerprint, campaign_id, "
+            "contact_name, company_name, email, whatsapp, city, state, keyword, consent_at, status, finished_at, "
+            "budget_reserved_usd, budget_reservation_state) "
+            "VALUES (%s, %s, 'synthetic', 'isolated', 'Fixture', 'Fixture', 'fixture@example.test', "
+            "'+551100000000', 'São Paulo', 'SP', 'fixture', now(), 'failed', now(), 0.01, 'reserved')",
+            (request_id, request_id),
+        )
+        pg.execute("INSERT INTO geogrid_status_tokens(request_id,token_sha256) VALUES (%s,%s)", (request_id, digest))
+
+    assert express_reconciler.reconcile_batch(dsn) == (request_id, 1, 0)
+    with psycopg.connect(dsn) as pg:
+        pg.execute("UPDATE geogrid_requests SET budget_reserved_usd = 0, budget_reservation_state = 'released' "
+                   "WHERE request_id = %s", (request_id,))
+        assert pg.execute("SELECT * FROM geogrid_express_settled_batch(%s::uuid[],%s::text[])",
+                          ([request_id], ["0" * 64])).fetchall() == []
+
+    with db.connect() as connection:
+        connection.execute(
+            "CREATE TRIGGER synthetic_write_failure BEFORE UPDATE OF queue_settled_at "
+            "ON commercial_diagnostics BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END"
+        )
+    with pytest.raises(express_reconciler.sqlite3.IntegrityError):
+        express_reconciler.reconcile_batch(dsn)
+    assert commercial_store.get_diagnostic_by_request(request_id)["queue_settled_at"] is None
+    with db.connect() as connection:
+        connection.execute("DROP TRIGGER synthetic_write_failure")
+
+    with ThreadPoolExecutor(2) as executor:
+        list(executor.map(lambda _: express_reconciler.reconcile_batch(dsn), range(2)))
+    after = commercial_store.get_diagnostic_by_request(request_id)
+    assert after["queue_settled_at"] and after["status"] == "failed"
+    assert express_reconciler.reconcile_batch(dsn) == ("", 0, 0)

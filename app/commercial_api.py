@@ -42,11 +42,13 @@ from .commercial import (
 )
 from .landing import (
     LeadSubmission,
+    _configured_url,
+    _post_to_n8n,
     _campaign_ids,
     _check_origin,
     _check_rate_limit,
     _configured_policy,
-    submit_lead as submit_landing_lead,
+    enqueue_landing_lead,
 )
 from .metrics import scan_coverage
 
@@ -423,17 +425,26 @@ def _validate_lead(body: CommercialLeadIn) -> tuple[dict, str | None]:
 def _public_diagnostic(diagnostic: dict) -> dict:
     scan = db.get_scan(diagnostic["scan_id"], with_points=False) if diagnostic.get("scan_id") else None
     status = (
-        scan["status"]
-        if scan
-        else diagnostic.get("status", "reserved")
+        diagnostic["status"]
+        if diagnostic.get("confirmed_provider_id") == "google_places"
+        else scan["status"] if scan else diagnostic.get("status", "reserved")
     )
+    notice = diagnostic.get("queue_notice")
+    if (
+        diagnostic.get("confirmed_provider_id") == "google_places"
+        and status in {"done", "failed"}
+        and not diagnostic.get("queue_settled_at")
+    ):
+        status = "running"
+        notice = notice or "financial_confirmation_pending"
     return {
         "diagnostic_id": diagnostic["id"],
         "request_id": diagnostic["request_id"],
         "product_id": diagnostic["product_id"],
         "grid_size": diagnostic["grid_size"],
         "keyword": diagnostic["keyword"],
-        "status": status,
+        "status": "cancelled" if notice == "cancelled" else status,
+        "queue_notice": notice,
         "progress": scan.get("progress", 0) if scan else 0,
         "total": scan.get("total", diagnostic["grid_size"] ** 2) if scan else diagnostic["grid_size"] ** 2,
     }
@@ -768,6 +779,54 @@ async def register_commercial_lead(body: CommercialLeadIn, request: Request):
     }
 
 
+_EXPRESS_QUEUE_STATES = {
+    "queued": "queued",
+    **dict.fromkeys(
+        ("claimed", "business_resolved", "scan_created", "submitting", "submitted", "processing"),
+        "running",
+    ),
+}
+_EXPRESS_QUEUE_HOLDS = {"budget_blocked", "manual_review", "submission_uncertain"}
+
+
+def _apply_express_queue_status(request_id: str, state: object, *, settled: bool = False) -> dict:
+    if isinstance(state, str):
+        if state in _EXPRESS_QUEUE_STATES:
+            return commercial_store.reconcile_express_queue(request_id, _EXPRESS_QUEUE_STATES[state])
+        if state in _EXPRESS_QUEUE_HOLDS:
+            return commercial_store.reconcile_express_queue(request_id, "running", notice=state)
+        if state in {"failed", "done", "partial"}:
+            return commercial_store.reconcile_express_queue(
+                request_id, "failed" if state == "failed" and settled else "running",
+                notice=None if settled else "financial_confirmation_pending", settled=settled,
+            )
+    return commercial_store.reconcile_express_queue(request_id, None, notice="unrecognized_queue_state")
+
+
+
+async def _refresh_express_status(diagnostic: dict, status_token: str) -> dict:
+    if (
+        diagnostic.get("confirmed_provider_id") != "google_places"
+        or diagnostic.get("queue_settled_at") is not None
+        or not os.environ.get("ZURI_N8N_STATUS_WEBHOOK_URL", "").strip()
+    ):
+        return diagnostic
+    request_id = diagnostic["request_id"]
+    try:
+        result = await _post_to_n8n(
+            _configured_url("ZURI_N8N_STATUS_WEBHOOK_URL", uuid.UUID(request_id)),
+            {"request_id": request_id, "status_token": status_token},
+        )
+    except HTTPException:
+        return diagnostic
+    if result.get("authorized") is not True or result.get("request_id") != request_id:
+        return diagnostic
+    settled = result.get("financially_settled") is True
+    if settled and result.get("status") == "failed" and result.get("cancelled") is True:
+        return commercial_store.reconcile_express_queue(request_id, "failed", notice="cancelled", settled=True)
+    return _apply_express_queue_status(request_id, result.get("status"), settled=settled)
+
+
 @router.post("/api/commercial/diagnostics", status_code=202)
 async def create_commercial_diagnostic(body: CommercialDiagnosticIn, request: Request):
     _check_origin(request)
@@ -809,20 +868,29 @@ async def create_commercial_diagnostic(body: CommercialDiagnosticIn, request: Re
             detail="Professional diagnostics require a manually confirmed payment and operator release",
         )
     query = _query_from_input(body.search)
-    claims = _decode_token(body.confirmation_token, _signing_secret())
-    if (
-        claims.get("stage") != "confirmed"
-        or claims.get("search_request_id") != str(body.search.request_id)
-        or not hmac.compare_digest(
-            claims.get("query_hash", ""),
-            _query_hash(query, _signing_secret()),
-        )
-    ):
-        raise HTTPException(status_code=409, detail="Confirmation does not match this business")
+    prior = commercial_store.get_diagnostic_by_request(str(body.request_id)) if not simulation_active else None
+    if prior and prior["lead_id"] != lead["id"]:
+        raise HTTPException(status_code=409, detail="Diagnostic request ID conflicts with existing data")
+    if prior:
+        claims = {
+            "provider_id": prior["confirmed_provider_id"],
+            "reference_id": prior["confirmed_reference_id"],
+        }
+    else:
+        claims = _decode_token(body.confirmation_token, _signing_secret())
+        if (
+            claims.get("stage") != "confirmed"
+            or claims.get("search_request_id") != str(body.search.request_id)
+            or not hmac.compare_digest(
+                claims.get("query_hash", ""),
+                _query_hash(query, _signing_secret()),
+            )
+        ):
+            raise HTTPException(status_code=409, detail="Confirmation does not match this business")
     if not simulation_active and (
         claims.get("provider_id") != "google_places"
         or not claims.get("reference_id")
-        or not isinstance(claims.get("nonce"), str)
+        or (not prior and not isinstance(claims.get("nonce"), str))
     ):
         raise HTTPException(
             status_code=409,
@@ -848,7 +916,7 @@ async def create_commercial_diagnostic(body: CommercialDiagnosticIn, request: Re
     )
     diagnostic_id = str(uuid.uuid4())
     try:
-        diagnostic, _ = commercial_store.reserve_diagnostic(
+        diagnostic, created = commercial_store.reserve_diagnostic(
             diagnostic_id=diagnostic_id,
             request_id=str(body.request_id),
             request_hash=request_hash,
@@ -860,7 +928,7 @@ async def create_commercial_diagnostic(body: CommercialDiagnosticIn, request: Re
             confirmed_reference_id=claims.get("reference_id"),
             confirmation_nonce_hash=(
                 _digest(claims["nonce"])
-                if not simulation_active
+                if not simulation_active and not prior
                 else None
             ),
         )
@@ -888,40 +956,34 @@ async def create_commercial_diagnostic(body: CommercialDiagnosticIn, request: Re
             "https://www.google.com/maps/search/?api=1&query_place_id="
             + quote(place_id, safe="")
         )
-        try:
-            await submit_landing_lead(
-                LeadSubmission(
-                    request_id=body.request_id,
-                    status_token=body.status_token,
-                    contact_name=lead["contact_name"],
-                    company_name=lead["business_name"],
-                    email=lead["email"],
-                    whatsapp=lead["whatsapp"],
-                    city=lead["city"],
-                    state=lead["state"],
-                    google_maps_url=maps_url,
-                    keyword=keyword,
-                    campaign_id=lead["campaign_id"],
-                    privacy_acknowledged=True,
-                    marketing_consent=bool(lead["marketing_consent"]),
-                ),
-                request,
-            )
-        except HTTPException:
-            raise
-        try:
-            diagnostic = commercial_store.mark_diagnostic_queued(
-                str(body.request_id)
-            )
-        except commercial_store.CommercialConflictError as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+        receipt = await enqueue_landing_lead(
+            LeadSubmission(
+                request_id=body.request_id,
+                status_token=body.status_token,
+                contact_name=lead["contact_name"],
+                company_name=lead["business_name"],
+                email=lead["email"],
+                whatsapp=lead["whatsapp"],
+                city=lead["city"],
+                state=lead["state"],
+                google_maps_url=maps_url,
+                keyword=keyword,
+                campaign_id=lead["campaign_id"],
+                privacy_acknowledged=True,
+                marketing_consent=bool(lead["marketing_consent"]),
+            ),
+        )
+        state = receipt["status"]
+        diagnostic = _apply_express_queue_status(str(body.request_id), state)
+        if diagnostic["queue_notice"] == "unrecognized_queue_state":
+            raise HTTPException(status_code=502, detail="Unknown Express queue state; reservation retained")
         return {
-            "accepted": True,
+            "accepted": diagnostic["status"] != "failed",
             "diagnostic": _public_diagnostic(diagnostic),
             "data_mode": "standard_normal",
             "queued_via": "n8n",
             "provider_calls": 0,
-            "duplicate": False,
+            "duplicate": not created or receipt["duplicate"],
         }
     diagnostic_body = BusinessDiagnosticIn(
         request_id=body.request_id,
@@ -968,7 +1030,10 @@ async def commercial_status(lead_id: uuid.UUID, body: CommercialCapabilityIn, re
     if str(lead_id) != str(body.lead_id):
         raise HTTPException(status_code=404, detail="Lead not found")
     lead = _check_capability(str(lead_id), body.status_token)
-    diagnostics = commercial_store.diagnostics_for_lead(str(lead_id))
+    diagnostics = [
+        await _refresh_express_status(item, body.status_token)
+        for item in commercial_store.diagnostics_for_lead(str(lead_id))
+    ]
     return {
         "lead_id": str(lead_id),
         "lead_type": lead["lead_type"],

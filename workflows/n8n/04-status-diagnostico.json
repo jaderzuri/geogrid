@@ -61,7 +61,7 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT * FROM geogrid_get_public_status($1::uuid,$2::text);",
+        "query": "SELECT s.*, CASE WHEN s.authorized THEN geogrid_express_financially_settled(s.request_id) ELSE FALSE END AS financially_settled, (s.authorized AND COALESCE(r.error_category = 'express_cancelled', FALSE)) AS cancelled FROM geogrid_get_public_status($1::uuid,$2::text) s LEFT JOIN geogrid_requests r ON r.request_id = s.request_id;",
         "options": {
           "queryReplacement": "={{ [$json.request_id, $json.token_hash] }}"
         }
@@ -113,7 +113,7 @@
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ { authorized: true, request_id: $json.request_id, status: $json.status, progress: $json.progress, total: $json.total, finished: $json.finished_at, report_ready: $json.report_ready } }}",
+        "responseBody": "={{ { authorized: true, request_id: $json.request_id, status: $json.status, progress: $json.progress, total: $json.total, finished: $json.finished_at, report_ready: $json.report_ready, financially_settled: $json.financially_settled, cancelled: $json.cancelled } }}",
         "options": {
           "responseCode": 200,
           "responseHeaders": {

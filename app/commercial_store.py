@@ -177,19 +177,15 @@ def _check_capacity(connection: sqlite3.Connection, grid_size: int) -> None:
     ):
         raise CommercialCapacityError("configured daily diagnostic capacity is exhausted")
     pending = connection.execute(
-        "SELECT COUNT(*) AS diagnostics, COALESCE(SUM(d.grid_size * d.grid_size - s.progress), 0) AS points "
-        "FROM commercial_diagnostics d JOIN scans s ON s.id = d.scan_id "
-        "WHERE d.status IN ('queued', 'running') AND s.status = 'running'"
-    ).fetchone()
-    reserved = connection.execute(
-        "SELECT COUNT(*) AS diagnostics, COALESCE(SUM(grid_size * grid_size), 0) AS points "
-        "FROM commercial_diagnostics WHERE status = 'reserved'"
+        "SELECT COUNT(*) AS diagnostics, COALESCE(SUM(d.grid_size * d.grid_size - CASE WHEN d.confirmed_provider_id = 'google_places' THEN 0 ELSE COALESCE(s.progress, 0) END), 0) AS points "
+        "FROM commercial_diagnostics d LEFT JOIN scans s ON s.id = d.scan_id "
+        "WHERE (d.confirmed_provider_id = 'google_places' AND d.queue_settled_at IS NULL) "
+        "OR (COALESCE(d.confirmed_provider_id, '') <> 'google_places' "
+        "AND d.status IN ('reserved', 'queued', 'running') AND s.finished IS NULL)"
     ).fetchone()
     if (
-        pending["diagnostics"] + reserved["diagnostics"] + 1
-        > limits["pending_diagnostics"]
-        or pending["points"] + reserved["points"] + grid_size * grid_size
-        > limits["pending_points"]
+        pending["diagnostics"] + 1 > limits["pending_diagnostics"]
+        or pending["points"] + grid_size * grid_size > limits["pending_points"]
     ):
         raise CommercialCapacityError("configured pending diagnostic capacity is exhausted")
 
@@ -220,13 +216,30 @@ def reserve_diagnostic(
                 )
             return dict(existing), False
         lead = connection.execute(
-            "SELECT business_confirmed FROM commercial_leads WHERE id = ?",
+            "SELECT business_confirmed, campaign_id, email, whatsapp FROM commercial_leads WHERE id = ?",
             (lead_id,),
         ).fetchone()
         if not lead or not lead["business_confirmed"]:
             raise CommercialConflictError("diagnostic requires a confirmed business")
         _check_capacity(connection, grid_size)
         if confirmed_provider_id == "google_places":
+            existing_business = connection.execute(
+                "SELECT 1 FROM commercial_diagnostics "
+                "WHERE product_id = 'express' AND confirmed_provider_id = ? "
+                "AND confirmed_reference_id = ? AND (substr(created_at, 1, 10) = ? "
+                "OR queue_settled_at IS NULL) LIMIT 1",
+                (confirmed_provider_id, confirmed_reference_id, db.now()[:10]),
+            ).fetchone()
+            if existing_business:
+                raise CommercialConflictError("this business already has an Express request")
+            existing_contact = connection.execute(
+                "SELECT 1 FROM commercial_diagnostics d JOIN commercial_leads l ON l.id = d.lead_id "
+                "WHERE d.product_id = 'express' AND l.campaign_id = ? "
+                "AND (l.email = ? OR l.whatsapp = ?) LIMIT 1",
+                (lead["campaign_id"], lead["email"], lead["whatsapp"]),
+            ).fetchone()
+            if existing_contact:
+                raise CommercialConflictError("this contact already has an Express request in the campaign")
             if not confirmation_nonce_hash:
                 raise CommercialConflictError(
                     "Google Place confirmation nonce is required"
@@ -271,22 +284,25 @@ def reserve_diagnostic(
         ), True
 
 
-def mark_diagnostic_queued(request_id: str) -> dict:
+def reconcile_express_queue(
+    request_id: str, status: str | None, *, notice: str | None = None, settled: bool = False
+) -> dict:
+    """Keep local capacity until the authoritative queue confirms settlement."""
     with db.connect() as connection:
-        connection.execute("BEGIN IMMEDIATE")
         connection.execute(
-            "UPDATE commercial_diagnostics SET status = 'queued' "
-            "WHERE request_id = ? AND status = 'reserved'",
-            (request_id,),
+            "UPDATE commercial_diagnostics SET status = CASE "
+            "WHEN status IN ('done', 'failed') THEN status "
+            "WHEN ? = 'queued' AND status = 'running' THEN status "
+            "ELSE COALESCE(?, status) END, queue_notice = ?, queue_settled_at = ? "
+            "WHERE request_id = ? AND confirmed_provider_id = 'google_places' "
+            "AND queue_settled_at IS NULL",
+            (status, status, notice, db.now() if settled else None, request_id),
         )
         row = connection.execute(
-            "SELECT * FROM commercial_diagnostics WHERE request_id = ?",
-            (request_id,),
+            "SELECT * FROM commercial_diagnostics WHERE request_id = ?", (request_id,)
         ).fetchone()
         if not row:
             raise KeyError(request_id)
-        if row["status"] not in {"queued", "done", "failed"}:
-            raise CommercialConflictError("diagnostic cannot be queued from its current state")
         return dict(row)
 
 
@@ -374,7 +390,7 @@ def create_order(
             return dict(existing), False
         diagnostic = connection.execute(
             "SELECT d.lead_id, d.product_id, s.status AS scan_status "
-            "FROM commercial_diagnostics d JOIN scans s ON s.id = d.scan_id "
+            "FROM commercial_diagnostics d LEFT JOIN scans s ON s.id = d.scan_id "
             "WHERE d.id = ?",
             (source_diagnostic_id,),
         ).fetchone()

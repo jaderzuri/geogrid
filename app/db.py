@@ -755,7 +755,7 @@ def init_db() -> None:
         diagnostic_columns = {
             row["name"] for row in c.execute("PRAGMA table_info(commercial_diagnostics)")
         }
-        for name in ("confirmed_provider_id", "confirmed_reference_id"):
+        for name in ("confirmed_provider_id", "confirmed_reference_id", "queue_notice", "queue_settled_at"):
             if name not in diagnostic_columns:
                 c.execute(f"ALTER TABLE commercial_diagnostics ADD COLUMN {name} TEXT")
         prospect_observation_columns = {
@@ -954,10 +954,11 @@ def create_external_scan(
         if commercial_diagnostic:
             if (
                 commercial_diagnostic["product_id"] != "express"
-                or commercial_diagnostic["status"] not in {"reserved", "queued"}
+                or commercial_diagnostic["status"] not in {"reserved", "queued", "running"}
                 or not commercial_diagnostic["business_confirmed"]
                 or registered_business_id is not None
                 or commercial_diagnostic["grid_size"] != grid_size
+                or spacing_km != 1.0
                 or commercial_diagnostic["keyword"] != keyword
                 or commercial_diagnostic["confirmed_provider_id"] != "google_places"
                 or commercial_diagnostic["confirmed_reference_id"] != business.get("place_id")
@@ -1007,7 +1008,7 @@ def create_external_scan(
         if commercial_diagnostic:
             c.execute(
                 "UPDATE commercial_diagnostics SET business_id = ?, scan_id = ?, "
-                "status = 'queued' WHERE id = ?",
+                "status = CASE WHEN status = 'running' THEN status ELSE 'queued' END WHERE id = ?",
                 (business["id"], scan_id, commercial_diagnostic["id"]),
             )
             c.execute(
