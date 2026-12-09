@@ -323,6 +323,30 @@ def test_daily_budget_and_rate_limit_fail_closed(api, monkeypatch):
     assert provider.search_calls == 0
 
 
+@pytest.mark.parametrize("approval", [None, "false"])
+def test_real_google_provider_requires_upstream_approval(api, monkeypatch, approval):
+    monkeypatch.setenv("GEOGRID_BUSINESS_FINDER_PROVIDER", "google_places")
+    monkeypatch.setenv("GEOGRID_GOOGLE_PLACES_API_KEY", "test-google-key")
+    monkeypatch.setenv("GEOGRID_BUSINESS_FINDER_DAILY_QUERY_LIMIT", "10")
+    monkeypatch.setenv("GEOGRID_BUSINESS_FINDER_RATE_LIMIT_PER_MINUTE", "10")
+    if approval is None:
+        monkeypatch.delenv("ZURI_GOOGLE_UPSTREAM_USE_APPROVED", raising=False)
+    else:
+        monkeypatch.setenv("ZURI_GOOGLE_UPSTREAM_USE_APPROVED", approval)
+    constructed = []
+    monkeypatch.setattr(
+        business_finder,
+        "GooglePlacesProvider",
+        lambda api_key: constructed.append(api_key),
+    )
+
+    response = api.post("/api/business-finder/search", json=search_payload())
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["category"] == "TEMPORARY_ERROR"
+    assert constructed == []
+
+
 def test_same_search_request_never_repeats_provider_call(api, monkeypatch):
     provider = FakeProvider(policy(), [candidate()])
     install_provider(monkeypatch, provider)

@@ -418,6 +418,8 @@ def _provider_from_config() -> BusinessLocationProvider:
             raise BusinessFinderProviderDisabledError
         return CommercialSimulationProvider()
     if provider_id == "google_places":
+        if not _enabled(os.environ.get("ZURI_GOOGLE_UPSTREAM_USE_APPROVED")):
+            raise BusinessFinderProviderDisabledError
         api_key = os.environ.get("GEOGRID_GOOGLE_PLACES_API_KEY", "").strip()
         if not api_key:
             raise ProviderError("AUTHENTICATION_ERROR")
