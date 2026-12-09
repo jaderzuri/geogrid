@@ -71,7 +71,7 @@ def run():
             await real_post(url, payload)
             raise HTTPException(503, "Synthetic response loss after durable enqueue")
 
-        request = create_lead(client, "ChIJZuriMainMock", "success@example.test")
+        request = create_lead(client, "ChIJZuriHomolog", "success@example.test")
         unavailable = "http://n8n:1/webhook/zuri-smart-grid/leads"
         with patch.dict(os.environ, {"ZURI_N8N_LEADS_WEBHOOK_URL": unavailable}):
             response = client.post(submit, json=request)

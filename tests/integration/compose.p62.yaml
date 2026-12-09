@@ -7,6 +7,12 @@ services:
   n8n:
     image: n8nio/n8n:1.123.21
     ports: !reset []
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+        exec tini -- /docker-entrypoint.sh
   mock-services:
     ports: !reset []
   smart-grid:
@@ -14,6 +20,8 @@ services:
     volumes:
       - ./test_p62_express.py:/app/test_p62_express.py:ro
     environment:
+      NO_PROXY: localhost,127.0.0.1,n8n,mock-services
+      no_proxy: localhost,127.0.0.1,n8n,mock-services
       P62_TEST_POSTGRES_PASSWORD: "${HOMOLOG_POSTGRES_PASSWORD:-homolog-only-postgres-password}"
       ZURI_COMMERCIAL_DIAGNOSTICS_ENABLED: "true"
       ZURI_DATAFORSEO_COMMERCIAL_USE_APPROVED: "true"
