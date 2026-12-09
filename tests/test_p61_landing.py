@@ -50,7 +50,7 @@ def test_p61_conversion_story_has_form_in_first_viewport():
     conversion = html.index('id="diagnostico"')
     search_form = html.index('id="search-form"')
     example = html.index('id="exemplos"')
-    assert hero < search_form < conversion < example
+    assert hero < conversion < search_form < example
     assert 'href="#diagnostico"' in html
     assert 'id="conversion-title"' in html
     assert 'min-height:min(710px,calc(100svh - 66px))' in css
