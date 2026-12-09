@@ -1,0 +1,7 @@
+# Use after compose.p62.yaml, with pinned MapLibre test assets only.
+services:
+  smart-grid:
+    volumes:
+      - "${P63_MAP_ASSETS_HOST:?Provide MapLibre 4.7.1 fixture directory}:/map-fixtures:ro"
+    environment:
+      P63_MAP_ASSETS: /map-fixtures

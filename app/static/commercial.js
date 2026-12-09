@@ -257,20 +257,16 @@
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
-        const response = await fetch(
-          `/api/commercial/diagnostics/${encodeURIComponent(diagnostic.diagnostic_id)}/report/basic.pdf`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ lead_id: leadState.lead_id, status_token: leadState.status_token })
-          }
-        );
-        if (!response.ok) {
-          notice.textContent = response.status === 409
-            ? "O PDF ainda não está disponível. Tente novamente mais tarde."
-            : "Não foi possível baixar o PDF.";
-          return;
-        }
+        const pdfPath = `/api/commercial/diagnostics/${encodeURIComponent(diagnostic.diagnostic_id)}/report/basic.pdf`;
+        const grant = await jsonRequest(`${pdfPath}/access`, {
+          lead_id: leadState.lead_id, status_token: leadState.status_token
+        });
+        const response = await fetch(pdfPath, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ access_token: grant.access_token })
+        });
+        if (!response.ok) throw new Error("PDF indisponível");
         const url = URL.createObjectURL(await response.blob());
         const download = document.createElement("a");
         download.href = url;

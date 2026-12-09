@@ -1,6 +1,8 @@
 """Persistent Express Basic PDF jobs and private report storage."""
 
 import asyncio
+import hashlib
+import secrets
 import logging
 import os
 import sqlite3
@@ -34,15 +36,51 @@ def report_state(diagnostic_id: str) -> str:
     return row["status"] if row else "pending" if enabled() else "disabled"
 
 
-def read_pdf(diagnostic_id: str, lead_id: str):
+def issue_access(diagnostic_id: str, lead_id: str) -> tuple[str, int] | None:
+    ttl = int(os.environ.get("GEOGRID_EXPRESS_PDF_ACCESS_TTL_SECONDS", "3600"))
+    if not 60 <= ttl <= 86400:
+        raise ValueError("invalid Basic PDF access lifetime")
+    token = secrets.token_hex(32)
+    expires_at = int(time.time()) + ttl
     with db.connect() as connection:
-        return connection.execute(
-            f"""SELECT r.status, r.pdf
+        issued = connection.execute(
+            f"""INSERT INTO express_basic_pdf_access (diagnostic_id, lead_id, token_hash, expires_at)
+                SELECT d.id, d.lead_id, ?, ?
                 FROM commercial_diagnostics d JOIN scans s ON s.id = d.scan_id
-                LEFT JOIN express_basic_reports r ON r.diagnostic_id = d.id
-                WHERE d.id = ? AND d.lead_id = ? AND {_ELIGIBLE}""",
-            (diagnostic_id, lead_id),
+                JOIN express_basic_reports r ON r.diagnostic_id = d.id
+                WHERE d.id = ? AND d.lead_id = ? AND r.status = 'ready' AND {_ELIGIBLE}
+                ON CONFLICT(diagnostic_id) DO UPDATE SET
+                    token_hash = excluded.token_hash, expires_at = excluded.expires_at, revoked_at = NULL""",
+            (_token_hash(token), expires_at, diagnostic_id, lead_id),
+        )
+        return (token, expires_at) if issued.rowcount else None
+
+
+def revoke_access(diagnostic_id: str, lead_id: str) -> None:
+    with db.connect() as connection:
+        connection.execute(
+            """UPDATE express_basic_pdf_access SET revoked_at = ?
+               WHERE diagnostic_id = ? AND lead_id = ? AND revoked_at IS NULL""",
+            (int(time.time()), diagnostic_id, lead_id),
+        )
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def read_pdf(diagnostic_id: str, token: str) -> bytes | None:
+    with db.connect() as connection:
+        row = connection.execute(
+            f"""SELECT r.pdf
+                FROM commercial_diagnostics d JOIN scans s ON s.id = d.scan_id
+                JOIN express_basic_reports r ON r.diagnostic_id = d.id
+                JOIN express_basic_pdf_access a ON a.diagnostic_id = d.id AND a.lead_id = d.lead_id
+                WHERE d.id = ? AND a.token_hash = ? AND a.revoked_at IS NULL
+                    AND a.expires_at > ? AND r.status = 'ready' AND {_ELIGIBLE}""",
+            (diagnostic_id, _token_hash(token), int(time.time())),
         ).fetchone()
+    return row["pdf"] if row else None
 
 
 def claim_report() -> tuple[str, int, str, int] | None:

@@ -211,6 +211,13 @@ CREATE TABLE IF NOT EXISTS express_basic_reports (
     CHECK ((status = 'rendering') = (claim_token IS NOT NULL)),
     CHECK ((status = 'ready') = (pdf IS NOT NULL))
 );
+CREATE TABLE IF NOT EXISTS express_basic_pdf_access (
+    diagnostic_id TEXT PRIMARY KEY REFERENCES express_basic_reports(diagnostic_id),
+    lead_id TEXT NOT NULL REFERENCES commercial_leads(id),
+    token_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER
+);
 CREATE TABLE IF NOT EXISTS commercial_orders (
     id TEXT PRIMARY KEY,
     request_id TEXT NOT NULL UNIQUE,

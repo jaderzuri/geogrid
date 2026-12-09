@@ -938,7 +938,7 @@ def test_express_basic_pdf_generation_and_private_download(api, monkeypatch):
     diagnostic_id = _wait_for_status(api, lead, "express")["diagnostic_id"]
     path = f"/api/commercial/diagnostics/{diagnostic_id}/report/basic.pdf"
     capability = {key: lead[key] for key in ("lead_id", "status_token")}
-    assert api.post(path, json=capability).status_code == 409
+    assert api.post(path + "/access", json=capability).status_code == 409
 
     rendered = []
 
@@ -954,16 +954,32 @@ def test_express_basic_pdf_generation_and_private_download(api, monkeypatch):
     monkeypatch.setattr(express_reports.server_reports, "basic_pdf", render)
     assert sorted(asyncio.run(compete())) == [False, True]
     assert len(rendered) == 1
+    monkeypatch.setenv("GEOGRID_EXPRESS_PDF_ACCESS_TTL_SECONDS", "60")
+    issued = api.post(path + "/access", json=capability)
+    assert issued.status_code == 200 and "no-store" in issued.headers["cache-control"]
+    grant = {"access_token": issued.json()["access_token"]}
     for _ in range(2):
-        response = api.post(path, json=capability)
+        response = api.post(path, json=grant)
         assert response.status_code == 200
         assert response.content.startswith(b"%PDF-")
         assert "no-store" in response.headers["cache-control"]
         assert response.headers["content-type"] == "application/pdf"
-    assert api.post(path, json={**capability, "status_token": "0" * 64}).status_code == 404
-    _, _, _, other = _confirmed_flow(api)
+    assert api.post(path, json=capability).status_code == 422
+    assert api.post(path, json={"access_token": "0" * 64}).status_code == 404
+    _, other_started, other = _start_express(api)
     other_capability = {key: other[key] for key in ("lead_id", "status_token")}
-    assert api.post(path, json=other_capability).status_code == 404
+    assert api.post(path + "/access", json=other_capability).status_code == 404
+    assert api.post(path + "/revoke", json=other_capability).status_code == 204
+    assert api.post(path, json=grant).status_code == 200
+    other_path = f"/api/commercial/diagnostics/{other_started['diagnostic']['diagnostic_id']}/report/basic.pdf"
+    assert api.post(other_path, json=grant).status_code == 404
+    with db.connect() as connection:
+        connection.execute("UPDATE express_basic_pdf_access SET expires_at = ? WHERE diagnostic_id = ?",
+                           (int(time.time()), diagnostic_id))
+    assert api.post(path, json=grant).status_code == 404
+    grant = {"access_token": api.post(path + "/access", json=capability).json()["access_token"]}
+    assert api.post(path + "/revoke", json=capability).status_code == 204
+    assert api.post(path, json=grant).status_code == 404
     assert _wait_for_status(api, lead, "express")["basic_pdf_status"] == "ready"
 
 

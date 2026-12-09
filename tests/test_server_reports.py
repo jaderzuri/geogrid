@@ -166,9 +166,9 @@ async def test_chromium_report_with_offline_cartography(monkeypatch, tmp_path):
     )
     db.set_scan_result_provider(scan_id, "simulator")
     assert await express_reports.process_one()
-    published = express_reports.read_pdf(diagnostic["id"], lead["id"])
-    assert published["status"] == "ready"
-    assert published["pdf"].count(b"/Type /Page\n") == 1
+    token, _ = express_reports.issue_access(diagnostic["id"], lead["id"])
+    published = express_reports.read_pdf(diagnostic["id"], token)
+    assert published.count(b"/Type /Page\n") == 1
     assert not await express_reports.process_one()
 
     style["sources"]["bad"] = {
