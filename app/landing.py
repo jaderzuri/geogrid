@@ -419,7 +419,7 @@ async def enqueue_landing_lead(lead: LeadSubmission) -> dict:
     return {
         "accepted": True,
         "request_id": saved_id,
-        "status": str(upstream.get("status", "queued")),
+        "status": upstream.get("status"),
         "duplicate": duplicate,
         "status_token": payload["status_token"],
     }

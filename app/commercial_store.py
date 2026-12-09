@@ -177,9 +177,11 @@ def _check_capacity(connection: sqlite3.Connection, grid_size: int) -> None:
     ):
         raise CommercialCapacityError("configured daily diagnostic capacity is exhausted")
     pending = connection.execute(
-        "SELECT COUNT(*) AS diagnostics, COALESCE(SUM(d.grid_size * d.grid_size - COALESCE(s.progress, 0)), 0) AS points "
+        "SELECT COUNT(*) AS diagnostics, COALESCE(SUM(d.grid_size * d.grid_size - CASE WHEN d.confirmed_provider_id = 'google_places' THEN 0 ELSE COALESCE(s.progress, 0) END), 0) AS points "
         "FROM commercial_diagnostics d LEFT JOIN scans s ON s.id = d.scan_id "
-        "WHERE d.status IN ('reserved', 'queued', 'running') AND (s.finished IS NULL)"
+        "WHERE (d.confirmed_provider_id = 'google_places' AND d.queue_settled_at IS NULL) "
+        "OR (COALESCE(d.confirmed_provider_id, '') <> 'google_places' "
+        "AND d.status IN ('reserved', 'queued', 'running') AND s.finished IS NULL)"
     ).fetchone()
     if (
         pending["diagnostics"] + 1 > limits["pending_diagnostics"]
@@ -225,7 +227,7 @@ def reserve_diagnostic(
                 "SELECT 1 FROM commercial_diagnostics "
                 "WHERE product_id = 'express' AND confirmed_provider_id = ? "
                 "AND confirmed_reference_id = ? AND (substr(created_at, 1, 10) = ? "
-                "OR status IN ('reserved', 'queued', 'running')) LIMIT 1",
+                "OR queue_settled_at IS NULL) LIMIT 1",
                 (confirmed_provider_id, confirmed_reference_id, db.now()[:10]),
             ).fetchone()
             if existing_business:
@@ -282,19 +284,19 @@ def reserve_diagnostic(
         ), True
 
 
-def reconcile_express_queue(request_id: str, status: str) -> dict:
-    """Advance a reservation based on a capability-scoped queue state."""
-    previous = {
-        "queued": ("reserved",),
-        "running": ("reserved", "queued"),
-        "failed": ("reserved", "queued", "running"),
-    }[status]
-    placeholders = ", ".join("?" for _ in previous)
+def reconcile_express_queue(
+    request_id: str, status: str | None, *, notice: str | None = None, settled: bool = False
+) -> dict:
+    """Keep local capacity until the authoritative queue confirms settlement."""
     with db.connect() as connection:
         connection.execute(
-            f"UPDATE commercial_diagnostics SET status = ? WHERE request_id = ? "
-            f"AND confirmed_provider_id = 'google_places' AND status IN ({placeholders})",
-            (status, request_id, *previous),
+            "UPDATE commercial_diagnostics SET status = CASE "
+            "WHEN status IN ('done', 'failed') THEN status "
+            "WHEN ? = 'queued' AND status = 'running' THEN status "
+            "ELSE COALESCE(?, status) END, queue_notice = ?, queue_settled_at = ? "
+            "WHERE request_id = ? AND confirmed_provider_id = 'google_places' "
+            "AND queue_settled_at IS NULL",
+            (status, status, notice, db.now() if settled else None, request_id),
         )
         row = connection.execute(
             "SELECT * FROM commercial_diagnostics WHERE request_id = ?", (request_id,)

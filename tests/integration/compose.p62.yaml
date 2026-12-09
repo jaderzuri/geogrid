@@ -1,0 +1,35 @@
+# Overlay for compose.yaml. Use a dedicated project and disposable volumes.
+services:
+  n8n-init:
+    image: n8nio/n8n:1.123.21
+    environment:
+      HOMOLOG_WORKFLOW_NUMBERS: "01,02,03,04"
+  n8n:
+    image: n8nio/n8n:1.123.21
+    ports: !reset []
+  mock-services:
+    ports: !reset []
+  smart-grid:
+    ports: !reset []
+    volumes:
+      - ./test_p62_express.py:/app/test_p62_express.py:ro
+    environment:
+      P62_TEST_POSTGRES_PASSWORD: "${HOMOLOG_POSTGRES_PASSWORD:-homolog-only-postgres-password}"
+      ZURI_COMMERCIAL_DIAGNOSTICS_ENABLED: "true"
+      ZURI_DATAFORSEO_COMMERCIAL_USE_APPROVED: "true"
+      ZURI_GOOGLE_UPSTREAM_USE_APPROVED: "true"
+      ZURI_GOOGLE_COORDINATE_STORAGE_APPROVED: "true"
+      GEOGRID_MAP_PROVIDER_COMMERCIAL_USE_APPROVED: "true"
+      GEOGRID_MAP_PROVIDER: openfreemap
+      GEOGRID_BUSINESS_FINDER_SIGNING_SECRET: isolated-fixture-signing-secret-p62
+      ZURI_N8N_EXPRESS_PIPELINE_ENABLED: "true"
+      ZURI_N8N_RETRY_ATTEMPTS: "1"
+volumes:
+  postgres-state:
+    name: "${COMPOSE_PROJECT_NAME}-p62-postgres"
+  smart-grid-state:
+    name: "${COMPOSE_PROJECT_NAME}-p62-grid"
+  n8n-state:
+    name: "${COMPOSE_PROJECT_NAME}-p62-n8n"
+  mock-certs:
+    name: "${COMPOSE_PROJECT_NAME}-p62-certs"

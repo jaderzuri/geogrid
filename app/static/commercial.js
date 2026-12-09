@@ -272,11 +272,21 @@
     const latest = diagnostics[diagnostics.length - 1];
     byId("progress-title").textContent = latest.status === "done"
       ? "Diagnóstico concluído"
-      : latest.status === "failed"
+      : latest.status === "cancelled"
+        ? "Diagnóstico cancelado"
+        : latest.status === "failed"
         ? "Diagnóstico interrompido"
         : "Diagnóstico em preparação";
     byId("progress-message").textContent =
       `${latest.product_id === "express" ? "Express" : "Professional"} · ${latest.progress}/${latest.total} pontos processados.`;
+    const notices = {
+      budget_blocked: "Diagnóstico aguardando disponibilidade de orçamento.",
+      manual_review: "Diagnóstico em revisão pela equipe.",
+      submission_uncertain: "Submissão em reconciliação. O pedido permanece reservado.",
+      financial_confirmation_pending: "Conferência financeira pendente.",
+      unrecognized_queue_state: "Andamento temporariamente indisponível. O pedido permanece reservado."
+    };
+    if (notices[latest.queue_notice]) byId("progress-message").textContent += " " + notices[latest.queue_notice];
     if (latest.status === "done") {
       await loadReport(latest);
       progressSection.hidden = true;
@@ -289,7 +299,7 @@
   const pollStatus = async () => {
     for (let attempt = 0; attempt < 30; attempt += 1) {
       const status = await refreshStatus();
-      if (["done", "failed", "assisted", "missing"].includes(status)) return;
+      if (["done", "failed", "cancelled", "assisted", "missing"].includes(status)) return;
       await wait(1000);
     }
   };

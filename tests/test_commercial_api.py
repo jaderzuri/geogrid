@@ -572,6 +572,8 @@ def test_real_express_uses_confirmed_place_and_idempotent_n8n_request(api, monke
         submitted.append(lead)
         if len(submitted) == 1:
             raise commercial_api.HTTPException(503, "receipt lost")
+        if len(submitted) == 2:
+            return {"accepted": True, "status": "unknown", "duplicate": True}
         return {"accepted": True, "status": "queued", "duplicate": True}
 
     monkeypatch.setattr(commercial_api, "enqueue_landing_lead", accept_n8n)
@@ -588,6 +590,10 @@ def test_real_express_uses_confirmed_place_and_idempotent_n8n_request(api, monke
     response = api.post("/api/commercial/diagnostics", json=diagnostic_payload)
     assert response.status_code == 503
     assert commercial_store.get_diagnostic_by_request(diagnostic_payload["request_id"])["status"] == "reserved"
+    response = api.post("/api/commercial/diagnostics", json=diagnostic_payload)
+    assert response.status_code == 502
+    held = commercial_store.get_diagnostic_by_request(diagnostic_payload["request_id"])
+    assert held["status"] == "reserved" and held["queue_settled_at"] is None
     with monkeypatch.context() as expired:
         expired.setattr(business_finder.time, "time", lambda: 2_000_000_000)
         response = api.post("/api/commercial/diagnostics", json=diagnostic_payload)
@@ -606,8 +612,8 @@ def test_real_express_uses_confirmed_place_and_idempotent_n8n_request(api, monke
     )
     assert repeated.status_code == 202
     assert repeated.json()["duplicate"] is True
-    assert len(submitted) == 2
-    assert submitted[0] == submitted[1]
+    assert len(submitted) == 3
+    assert submitted[0] == submitted[1] == submitted[2]
     with db.connect() as connection:
         consumed = connection.execute(
             "SELECT request_id FROM business_finder_confirmations WHERE nonce_hash = ?",
@@ -625,8 +631,16 @@ def test_real_express_uses_confirmed_place_and_idempotent_n8n_request(api, monke
     status_path = f"/api/commercial/leads/{diagnostic_payload['lead_id']}/status"
     capability = {"lead_id": diagnostic_payload["lead_id"], "status_token": status_token}
     assert api.post(status_path, json=capability).json()["diagnostics"][0]["status"] == "running"
-    queue_state = "submission_uncertain"
-    assert api.post(status_path, json=capability).json()["diagnostics"][0]["status"] == "running"
+    for queue_state, notice in (
+        ("submission_uncertain", "submission_uncertain"),
+        ("budget_blocked", "budget_blocked"),
+        ("manual_review", "manual_review"),
+        ("unknown-status", "unrecognized_queue_state"),
+        ("failed", "financial_confirmation_pending"),
+    ):
+        diagnostic = api.post(status_path, json=capability).json()["diagnostics"][0]
+        assert diagnostic["status"] == "running"
+        assert diagnostic["queue_notice"] == notice
 
     external_headers = {
         "Authorization": "Bearer test-external-token",
@@ -789,7 +803,7 @@ def test_express_reservations_serialize_business_dedup_and_queue_capacity(api, m
             lead_ids.append(clone["id"])
 
     def reserve(index, place):
-        nonce = hashlib.sha256(f"nonce-{index}".encode()).hexdigest()
+        nonce = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
         db.create_business_finder_confirmation(nonce, int(time.time()) + 600)
         return commercial_store.reserve_diagnostic(
             diagnostic_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()), request_hash=f"hash-{index}",
@@ -808,6 +822,14 @@ def test_express_reservations_serialize_business_dedup_and_queue_capacity(api, m
 
     assert len(queued) == 1
     commercial_store.reconcile_express_queue(queued[0]["request_id"], "queued")
+    with db.connect() as connection:
+        connection.execute("UPDATE commercial_diagnostics SET status = 'failed', created_at = '2020-01-01' "
+                           "WHERE request_id = ?", (queued[0]["request_id"],))
+    losing_index = 1 - lead_ids.index(queued[0]["lead_id"])
+    with pytest.raises(commercial_store.CommercialConflictError, match="business already"):
+        reserve(losing_index, "ChIJSamePlace")
     reserve(2, "ChIJOtherPlace")
     with pytest.raises(commercial_store.CommercialCapacityError):
         reserve(3, "ChIJThirdPlace")
+    commercial_store.reconcile_express_queue(queued[0]["request_id"], "failed", settled=True)
+    reserve(3, "ChIJThirdPlace")

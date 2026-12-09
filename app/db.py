@@ -755,7 +755,7 @@ def init_db() -> None:
         diagnostic_columns = {
             row["name"] for row in c.execute("PRAGMA table_info(commercial_diagnostics)")
         }
-        for name in ("confirmed_provider_id", "confirmed_reference_id"):
+        for name in ("confirmed_provider_id", "confirmed_reference_id", "queue_notice", "queue_settled_at"):
             if name not in diagnostic_columns:
                 c.execute(f"ALTER TABLE commercial_diagnostics ADD COLUMN {name} TEXT")
         prospect_observation_columns = {

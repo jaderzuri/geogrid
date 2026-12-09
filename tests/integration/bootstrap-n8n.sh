@@ -67,7 +67,8 @@ const credentials = [
 ];
 fs.writeFileSync('/tmp/geogrid-homolog-credentials.json', JSON.stringify(credentials));
 
-for (const name of fs.readdirSync(source).filter(name => /^0[1-6]-.*\.json$/.test(name))) {
+const selected = new Set((process.env.HOMOLOG_WORKFLOW_NUMBERS || '01,02,03,04,05,06').split(','));
+for (const name of fs.readdirSync(source).filter(name => /^0[1-6]-.*\.json$/.test(name) && selected.has(name.slice(0, 2)))) {
   const workflow = JSON.parse(fs.readFileSync(path.join(source, name), 'utf8'));
   workflow.active = true;
   for (const node of workflow.nodes) {

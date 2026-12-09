@@ -429,13 +429,22 @@ def _public_diagnostic(diagnostic: dict) -> dict:
         if diagnostic.get("confirmed_provider_id") == "google_places"
         else scan["status"] if scan else diagnostic.get("status", "reserved")
     )
+    notice = diagnostic.get("queue_notice")
+    if (
+        diagnostic.get("confirmed_provider_id") == "google_places"
+        and status in {"done", "failed"}
+        and not diagnostic.get("queue_settled_at")
+    ):
+        status = "running"
+        notice = notice or "financial_confirmation_pending"
     return {
         "diagnostic_id": diagnostic["id"],
         "request_id": diagnostic["request_id"],
         "product_id": diagnostic["product_id"],
         "grid_size": diagnostic["grid_size"],
         "keyword": diagnostic["keyword"],
-        "status": status,
+        "status": "cancelled" if notice == "cancelled" else status,
+        "queue_notice": notice,
         "progress": scan.get("progress", 0) if scan else 0,
         "total": scan.get("total", diagnostic["grid_size"] ** 2) if scan else diagnostic["grid_size"] ** 2,
     }
@@ -773,17 +782,32 @@ async def register_commercial_lead(body: CommercialLeadIn, request: Request):
 _EXPRESS_QUEUE_STATES = {
     "queued": "queued",
     **dict.fromkeys(
-        ("claimed", "business_resolved", "scan_created", "submitting", "submitted", "processing", "partial"),
+        ("claimed", "business_resolved", "scan_created", "submitting", "submitted", "processing"),
         "running",
     ),
-    "failed": "failed",
 }
+_EXPRESS_QUEUE_HOLDS = {"budget_blocked", "manual_review", "submission_uncertain"}
+
+
+def _apply_express_queue_status(request_id: str, state: object, *, settled: bool = False) -> dict:
+    if isinstance(state, str):
+        if state in _EXPRESS_QUEUE_STATES:
+            return commercial_store.reconcile_express_queue(request_id, _EXPRESS_QUEUE_STATES[state])
+        if state in _EXPRESS_QUEUE_HOLDS:
+            return commercial_store.reconcile_express_queue(request_id, "running", notice=state)
+        if state in {"failed", "done", "partial"}:
+            return commercial_store.reconcile_express_queue(
+                request_id, "failed" if state == "failed" and settled else "running",
+                notice=None if settled else "financial_confirmation_pending", settled=settled,
+            )
+    return commercial_store.reconcile_express_queue(request_id, None, notice="unrecognized_queue_state")
+
 
 
 async def _refresh_express_status(diagnostic: dict, status_token: str) -> dict:
     if (
         diagnostic.get("confirmed_provider_id") != "google_places"
-        or diagnostic["status"] not in {"reserved", "queued", "running"}
+        or diagnostic.get("queue_settled_at") is not None
         or not os.environ.get("ZURI_N8N_STATUS_WEBHOOK_URL", "").strip()
     ):
         return diagnostic
@@ -797,12 +821,10 @@ async def _refresh_express_status(diagnostic: dict, status_token: str) -> dict:
         return diagnostic
     if result.get("authorized") is not True or result.get("request_id") != request_id:
         return diagnostic
-    state = result.get("status")
-    # Review, budget blocks, and uncertain submissions must keep their reservation.
-    # Completion remains authoritative on the persisted nine-point callback.
-    if not isinstance(state, str) or state not in _EXPRESS_QUEUE_STATES:
-        return diagnostic
-    return commercial_store.reconcile_express_queue(request_id, _EXPRESS_QUEUE_STATES[state])
+    settled = result.get("financially_settled") is True
+    if settled and result.get("status") == "failed" and result.get("cancelled") is True:
+        return commercial_store.reconcile_express_queue(request_id, "failed", notice="cancelled", settled=True)
+    return _apply_express_queue_status(request_id, result.get("status"), settled=settled)
 
 
 @router.post("/api/commercial/diagnostics", status_code=202)
@@ -952,9 +974,9 @@ async def create_commercial_diagnostic(body: CommercialDiagnosticIn, request: Re
             ),
         )
         state = receipt["status"]
-        diagnostic = commercial_store.reconcile_express_queue(
-            str(body.request_id), _EXPRESS_QUEUE_STATES.get(state, "queued")
-        )
+        diagnostic = _apply_express_queue_status(str(body.request_id), state)
+        if diagnostic["queue_notice"] == "unrecognized_queue_state":
+            raise HTTPException(status_code=502, detail="Unknown Express queue state; reservation retained")
         return {
             "accepted": diagnostic["status"] != "failed",
             "diagnostic": _public_diagnostic(diagnostic),
