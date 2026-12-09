@@ -245,6 +245,42 @@
       { lead_id: leadState.lead_id, status_token: leadState.status_token }
     );
     renderReport(report);
+    if (report.report_type !== "express" || !diagnostic.basic_pdf_status || diagnostic.basic_pdf_status === "disabled") return;
+    const notice = document.createElement("p");
+    notice.setAttribute("role", "status");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "submit-button";
+    button.textContent = "Baixar PDF Basic";
+    if (diagnostic.basic_pdf_status === "failed") notice.textContent = "PDF indisponível. Entre em contato com a equipe.";
+    else if (diagnostic.basic_pdf_status !== "ready") notice.textContent = "O PDF é preparado em segundo plano.";
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        const pdfPath = `/api/commercial/diagnostics/${encodeURIComponent(diagnostic.diagnostic_id)}/report/basic.pdf`;
+        const grant = await jsonRequest(`${pdfPath}/access`, {
+          lead_id: leadState.lead_id, status_token: leadState.status_token
+        });
+        const response = await fetch(pdfPath, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ access_token: grant.access_token })
+        });
+        if (!response.ok) throw new Error("PDF indisponível");
+        const url = URL.createObjectURL(await response.blob());
+        const download = document.createElement("a");
+        download.href = url;
+        download.download = "smart-grid-basic.pdf";
+        download.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        notice.textContent = "";
+      } catch {
+        notice.textContent = "Não foi possível baixar o PDF.";
+      } finally {
+        button.disabled = false;
+      }
+    });
+    byId("report-content").append(button, notice);
   };
 
   const wait = milliseconds =>

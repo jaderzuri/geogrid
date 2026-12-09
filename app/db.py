@@ -200,6 +200,24 @@ CREATE TABLE IF NOT EXISTS commercial_diagnostics (
     status TEXT NOT NULL CHECK (status IN ('reserved', 'queued', 'running', 'done', 'failed')),
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS express_basic_reports (
+    diagnostic_id TEXT PRIMARY KEY REFERENCES commercial_diagnostics(id),
+    status TEXT NOT NULL CHECK (status IN ('rendering', 'ready', 'retry', 'failed')),
+    attempts INTEGER NOT NULL CHECK (attempts BETWEEN 1 AND 3),
+    claim_token TEXT,
+    retry_after INTEGER NOT NULL DEFAULT 0,
+    pdf BLOB,
+    updated_at TEXT NOT NULL,
+    CHECK ((status = 'rendering') = (claim_token IS NOT NULL)),
+    CHECK ((status = 'ready') = (pdf IS NOT NULL))
+);
+CREATE TABLE IF NOT EXISTS express_basic_pdf_access (
+    diagnostic_id TEXT PRIMARY KEY REFERENCES express_basic_reports(diagnostic_id),
+    lead_id TEXT NOT NULL REFERENCES commercial_leads(id),
+    token_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER
+);
 CREATE TABLE IF NOT EXISTS commercial_orders (
     id TEXT PRIMARY KEY,
     request_id TEXT NOT NULL UNIQUE,

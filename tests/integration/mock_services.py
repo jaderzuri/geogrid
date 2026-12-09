@@ -341,6 +341,7 @@ class MockHandler(BaseHTTPRequestHandler):
         payload = json.dumps(body["event"], sort_keys=True, separators=(",", ":"))
         fingerprint = hashlib.sha256(payload.encode()).hexdigest()
         with sqlite3.connect(_crm_db, timeout=10) as connection:
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS crm_events (

@@ -24,7 +24,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import db, prospecting
+from . import db, express_reports, prospecting
 from .config.branding import BRANDING, get_print_report_sections
 from .config.maps import map_settings
 from .competitive_metrics import (
@@ -110,10 +110,15 @@ async def lifespan(_app: FastAPI):
     db.init_db()
     db.mark_interrupted_scans()
 
-    yield
-
-    if state["fetcher"]:
-        await state["fetcher"].close()
+    pdf_worker = asyncio.create_task(express_reports.run()) if express_reports.enabled() else None
+    try:
+        yield
+    finally:
+        if pdf_worker:
+            pdf_worker.cancel()
+            await asyncio.gather(pdf_worker, return_exceptions=True)
+        if state["fetcher"]:
+            await state["fetcher"].close()
 
 
 # --------------------------------------------------

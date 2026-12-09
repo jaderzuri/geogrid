@@ -4,6 +4,8 @@ import os
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -54,6 +56,70 @@ def status(client, request):
     })
     assert response.status_code == 200, response.text
     return response.json()["diagnostics"][0]
+
+
+@contextmanager
+def offline_pdf_assets(directory):
+    from playwright.async_api import Browser
+
+    from app import server_reports
+
+    original = Browser.new_page
+    style = {
+        "version": 8,
+        "sources": {"fixture": {"type": "geojson", "data": {
+            "type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": [[
+                [-48, -25], [-45, -25], [-45, -22], [-48, -22], [-48, -25],
+            ]]},
+        }}},
+        "layers": [{"id": "land", "type": "fill", "source": "fixture", "paint": {"fill-color": "#e4eee7"}}],
+    }
+    assets = {url: Path(directory) / url.rsplit("/", 1)[-1] for url in (server_reports._JS, server_reports._CSS)}
+    for file in assets.values():
+        if not file.is_file():
+            raise RuntimeError("Pinned MapLibre smoke fixtures are missing")
+
+    async def new_page(browser, **kwargs):
+        page = await original(browser, **kwargs)
+
+        async def route_fixture(route):
+            if route.request.url == server_reports._STYLE:
+                await route.fulfill(json=style, headers={"access-control-allow-origin": "*"})
+            elif route.request.url in assets:
+                await route.fulfill(path=assets[route.request.url], headers={"access-control-allow-origin": "*"})
+            else:
+                await route.abort()
+
+        await page.route("**/*", route_fixture)
+        return page
+
+    with patch.object(Browser, "new_page", new_page), patch.dict(os.environ, {"GEOGRID_EXPRESS_BASIC_PDF_ENABLED": "true"}):
+        yield
+
+
+def verify_pdf(client, request, other):
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        current = status(client, request)
+        if current["basic_pdf_status"] == "ready":
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError("Automatic Basic PDF did not become ready")
+
+    endpoint = f"/api/commercial/diagnostics/{current['diagnostic_id']}/report/basic.pdf"
+    owner = {key: request[key] for key in ("lead_id", "status_token")}
+    stranger = {key: other[key] for key in ("lead_id", "status_token")}
+    assert client.post(endpoint + "/access", json=stranger).status_code == 404
+    access = client.post(endpoint + "/access", json=owner)
+    assert access.status_code == 200
+    grant = {"access_token": access.json()["access_token"]}
+    first = client.post(endpoint, json=grant)
+    assert first.status_code == 200 and first.content.count(b"/Type /Page\n") == 1
+    assert client.post(endpoint, json=grant).content == first.content
+    assert client.post(endpoint + "/revoke", json=owner).status_code == 204
+    assert client.post(endpoint, json=grant).status_code == 404
+    print("P6.3 OK: automatic one-page Basic PDF, owner-only issuance, duplicate download and revocation")
 
 
 def run():
@@ -155,6 +221,9 @@ def run():
             callback = httpx.post(f"{base}/complete", headers=headers, json={})
             assert callback.status_code == 200 and callback.json()["idempotent"], callback.text
 
+        if os.environ.get("P63_MAP_ASSETS"):
+            verify_pdf(client, request, cancelled)
+
         metrics = httpx.get("http://mock-services:8081/__mock__/metrics").json()
         assert metrics["counts"]["task_post"] == 1 and metrics["counts"]["crm_events"] == 0, metrics
         print("P6.2 OK: receipt recovery, cancellation twice, nine tasks, one mock submission, zero held balance, duplicate callback")
@@ -162,4 +231,9 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    directory = os.environ.get("P63_MAP_ASSETS")
+    if directory:
+        with offline_pdf_assets(directory):
+            run()
+    else:
+        run()

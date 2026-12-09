@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, StrictBool
 
-from . import business_finder, commercial_store, db, main, prospecting
+from . import business_finder, commercial_store, db, express_reports, main, prospecting
 from .business_finder import (
     BusinessConfirmIn,
     BusinessDiagnosticIn,
@@ -445,6 +445,7 @@ def _public_diagnostic(diagnostic: dict) -> dict:
         "keyword": diagnostic["keyword"],
         "status": "cancelled" if notice == "cancelled" else status,
         "queue_notice": notice,
+        "basic_pdf_status": express_reports.report_state(diagnostic["id"]) if diagnostic["product_id"] == "express" else None,
         "progress": scan.get("progress", 0) if scan else 0,
         "total": scan.get("total", diagnostic["grid_size"] ** 2) if scan else diagnostic["grid_size"] ** 2,
     }
@@ -1050,6 +1051,59 @@ async def commercial_status(lead_id: uuid.UUID, body: CommercialCapabilityIn, re
             for order in commercial_store.list_orders_for_lead(str(lead_id))
         ],
     }
+
+
+class ExpressBasicPDFAccessIn(CommerceInput):
+    access_token: str = Field(min_length=64, max_length=64)
+
+
+@router.post("/api/commercial/diagnostics/{diagnostic_id}/report/basic.pdf/access")
+async def issue_express_basic_pdf_access(
+    diagnostic_id: uuid.UUID, body: CommercialCapabilityIn, request: Request,
+):
+    _check_origin(request)
+    await _check_rate_limit(request, "report")
+    lead = _check_capability(str(body.lead_id), body.status_token)
+    diagnostic = commercial_store.get_diagnostic(str(diagnostic_id))
+    if not diagnostic or diagnostic["lead_id"] != lead["id"] or diagnostic["product_id"] != "express":
+        raise HTTPException(404, "Express diagnostic not found")
+    try:
+        issued = express_reports.issue_access(str(diagnostic_id), lead["id"])
+    except ValueError as error:
+        raise HTTPException(503, "PDF access is unavailable") from error
+    if issued is None:
+        raise HTTPException(409, "Basic PDF is not ready")
+    token, expires_at = issued
+    return JSONResponse({"access_token": token, "expires_at": expires_at}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/commercial/diagnostics/{diagnostic_id}/report/basic.pdf/revoke", status_code=204)
+async def revoke_express_basic_pdf_access(
+    diagnostic_id: uuid.UUID, body: CommercialCapabilityIn, request: Request,
+):
+    _check_origin(request)
+    await _check_rate_limit(request, "report")
+    lead = _check_capability(str(body.lead_id), body.status_token)
+    express_reports.revoke_access(str(diagnostic_id), lead["id"])
+    return Response(status_code=204)
+
+
+@router.post("/api/commercial/diagnostics/{diagnostic_id}/report/basic.pdf")
+async def download_express_basic_pdf(
+    diagnostic_id: uuid.UUID, body: ExpressBasicPDFAccessIn, request: Request,
+):
+    _check_origin(request)
+    await _check_rate_limit(request, "report")
+    if not _TOKEN.fullmatch(body.access_token):
+        raise HTTPException(404, "Basic PDF access not found")
+    pdf = express_reports.read_pdf(str(diagnostic_id), body.access_token)
+    if pdf is None:
+        raise HTTPException(404, "Basic PDF access not found")
+    return Response(pdf, media_type="application/pdf", headers={
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": 'attachment; filename="smart-grid-basic.pdf"',
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.post("/api/commercial/diagnostics/{diagnostic_id}/report")
