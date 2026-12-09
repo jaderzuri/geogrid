@@ -510,6 +510,8 @@ def test_real_express_uses_confirmed_place_and_idempotent_n8n_request(api, monke
         "https://n8n.example.test/webhook/express",
     )
 
+    monkeypatch.setenv("ZURI_N8N_STATUS_WEBHOOK_URL", "https://n8n.example.test/webhook/status")
+
     search = {
         "request_id": str(uuid.uuid4()),
         "business_name": "Café Lume",
@@ -566,11 +568,13 @@ def test_real_express_uses_confirmed_place_and_idempotent_n8n_request(api, monke
 
     submitted = []
 
-    async def accept_n8n(lead, request):
-        submitted.append((lead, request))
-        return {"accepted": True, "status": "queued"}
+    async def accept_n8n(lead):
+        submitted.append(lead)
+        if len(submitted) == 1:
+            raise commercial_api.HTTPException(503, "receipt lost")
+        return {"accepted": True, "status": "queued", "duplicate": True}
 
-    monkeypatch.setattr(commercial_api, "submit_landing_lead", accept_n8n)
+    monkeypatch.setattr(commercial_api, "enqueue_landing_lead", accept_n8n)
     diagnostic_payload = {
         "request_id": str(uuid.uuid4()),
         "lead_id": lead_response.json()["lead_id"],
@@ -582,28 +586,47 @@ def test_real_express_uses_confirmed_place_and_idempotent_n8n_request(api, monke
         "confirmed": True,
     }
     response = api.post("/api/commercial/diagnostics", json=diagnostic_payload)
+    assert response.status_code == 503
+    assert commercial_store.get_diagnostic_by_request(diagnostic_payload["request_id"])["status"] == "reserved"
+    with monkeypatch.context() as expired:
+        expired.setattr(business_finder.time, "time", lambda: 2_000_000_000)
+        response = api.post("/api/commercial/diagnostics", json=diagnostic_payload)
     assert response.status_code == 202
     assert response.json()["data_mode"] == "standard_normal"
     assert response.json()["queued_via"] == "n8n"
     assert response.json()["diagnostic"]["status"] == "queued"
-    assert submitted[0][0].google_maps_url.endswith(
+    assert submitted[0].google_maps_url.endswith(
         "query_place_id=ChIJConfirmedPlace123"
     )
-    assert submitted[0][0].keyword == diagnostic_payload["keyword"]
-    assert submitted[0][0].status_token == status_token
+    assert submitted[0].keyword == diagnostic_payload["keyword"]
+    assert submitted[0].status_token == status_token
     repeated = api.post(
         "/api/commercial/diagnostics",
         json=diagnostic_payload,
     )
     assert repeated.status_code == 202
     assert repeated.json()["duplicate"] is True
-    assert len(submitted) == 1
+    assert len(submitted) == 2
+    assert submitted[0] == submitted[1]
     with db.connect() as connection:
         consumed = connection.execute(
             "SELECT request_id FROM business_finder_confirmations WHERE nonce_hash = ?",
             (nonce_hash,),
         ).fetchone()
     assert consumed["request_id"] == diagnostic_payload["request_id"]
+
+    queue_state = "claimed"
+
+    async def queue_status(url, payload):
+        assert payload == {"request_id": diagnostic_payload["request_id"], "status_token": status_token}
+        return {"authorized": True, "request_id": payload["request_id"], "status": queue_state}
+
+    monkeypatch.setattr(commercial_api, "_post_to_n8n", queue_status)
+    status_path = f"/api/commercial/leads/{diagnostic_payload['lead_id']}/status"
+    capability = {"lead_id": diagnostic_payload["lead_id"], "status_token": status_token}
+    assert api.post(status_path, json=capability).json()["diagnostics"][0]["status"] == "running"
+    queue_state = "submission_uncertain"
+    assert api.post(status_path, json=capability).json()["diagnostics"][0]["status"] == "running"
 
     external_headers = {
         "Authorization": "Bearer test-external-token",
@@ -746,3 +769,45 @@ def test_real_express_uses_confirmed_place_and_idempotent_n8n_request(api, monke
     )
     assert payment_response.status_code == 503
     assert payment_response.json()["detail"]["category"] == "SIMULATOR_DISABLED"
+
+
+def test_express_reservations_serialize_business_dedup_and_queue_capacity(api, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv("ZURI_COMMERCIAL_PENDING_DIAGNOSTICS_LIMIT", "2")
+    base = _confirmed_flow(api)[3]["lead_id"]
+    with db.connect() as connection:
+        row = dict(connection.execute("SELECT * FROM commercial_leads WHERE id = ?", (base,)).fetchone())
+        lead_ids = [base]
+        for index in range(1, 4):
+            clone = {**row, "id": str(uuid.uuid4()), "request_id": str(uuid.uuid4()),
+                     "status_token_hash": uuid.uuid4().hex * 2,
+                     "email": f"contact{index}@example.test", "whatsapp": f"+55114000000{index}"}
+            columns = ", ".join(clone)
+            parameters = ", ".join("?" for _ in clone)
+            connection.execute(f"INSERT INTO commercial_leads ({columns}) VALUES ({parameters})", tuple(clone.values()))
+            lead_ids.append(clone["id"])
+
+    def reserve(index, place):
+        nonce = hashlib.sha256(f"nonce-{index}".encode()).hexdigest()
+        db.create_business_finder_confirmation(nonce, int(time.time()) + 600)
+        return commercial_store.reserve_diagnostic(
+            diagnostic_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()), request_hash=f"hash-{index}",
+            lead_id=lead_ids[index], product_id="express", grid_size=3, keyword="cafeteria",
+            confirmed_provider_id="google_places", confirmed_reference_id=place, confirmation_nonce_hash=nonce,
+        )[0]
+
+    with ThreadPoolExecutor(2) as pool:
+        jobs = [pool.submit(reserve, index, "ChIJSamePlace") for index in (0, 1)]
+        queued = []
+        for job in jobs:
+            try:
+                queued.append(job.result())
+            except commercial_store.CommercialConflictError as error:
+                assert str(error) == "this business already has an Express request"
+
+    assert len(queued) == 1
+    commercial_store.reconcile_express_queue(queued[0]["request_id"], "queued")
+    reserve(2, "ChIJOtherPlace")
+    with pytest.raises(commercial_store.CommercialCapacityError):
+        reserve(3, "ChIJThirdPlace")

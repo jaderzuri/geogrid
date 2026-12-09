@@ -47,6 +47,8 @@ def real_express_gate() -> dict:
     )
     if not os.environ.get("ZURI_N8N_LEADS_WEBHOOK_URL", "").strip():
         blockers.append("n8n_leads_webhook_not_configured")
+    if not os.environ.get("ZURI_N8N_STATUS_WEBHOOK_URL", "").strip():
+        blockers.append("n8n_status_webhook_not_configured")
     try:
         products = product_catalog()
     except ValueError:

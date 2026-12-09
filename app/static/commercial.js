@@ -294,6 +294,16 @@
     }
   };
 
+  const submitExpress = async () => {
+    const result = await jsonRequest("/api/commercial/diagnostics", diagnosticSubmission);
+    const saved = identity();
+    leadState.source_diagnostic_id = result.diagnostic.diagnostic_id;
+    saved.source_diagnostic_id = result.diagnostic.diagnostic_id;
+    delete saved.pending_diagnostic;
+    sessionStorage.setItem(stateKey, JSON.stringify(saved));
+    diagnosticSubmission = null;
+  };
+
   const createOrder = async productId => {
     if (!leadState || !leadState.source_diagnostic_id) {
       showError(byId("order-message"), "Conclua o diagnóstico Express antes de solicitar esta opção.");
@@ -343,6 +353,7 @@
       status_token: saved.status_token,
       source_diagnostic_id: saved.source_diagnostic_id || null
     };
+    diagnosticSubmission = saved.pending_diagnostic || null;
     progressSection.hidden = false;
     try {
       const status = await jsonRequest(
@@ -509,23 +520,30 @@
         keyword: String(leadForm.elements.keyword.value || "").trim(),
         confirmed: true
       };
-      const diagnostic = await jsonRequest("/api/commercial/diagnostics", diagnosticSubmission);
-      leadState.source_diagnostic_id = diagnostic.diagnostic.diagnostic_id;
-      person.source_diagnostic_id = diagnostic.diagnostic.diagnostic_id;
+      person.pending_diagnostic = diagnosticSubmission;
       sessionStorage.setItem(stateKey, JSON.stringify(person));
-      diagnosticSubmission = null;
+      await submitExpress();
       await pollStatus();
     } catch (error) {
-      showError(leadError, error.message);
+      if (diagnosticSubmission) {
+        showError(byId("progress-message"), error.message);
+      } else {
+        showError(leadError, error.message);
+      }
       byId("lead-button").disabled = false;
     }
   });
 
-  byId("refresh-button").addEventListener("click", async () => {
+  byId("refresh-button").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
     try {
+      if (diagnosticSubmission) await submitExpress();
       await refreshStatus();
     } catch (error) {
       showError(byId("progress-message"), error.message);
+    } finally {
+      button.disabled = false;
     }
   });
   byId("professional-button").addEventListener("click", () => createOrder("professional"));
