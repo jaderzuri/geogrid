@@ -833,3 +833,96 @@ def test_express_reservations_serialize_business_dedup_and_queue_capacity(api, m
         reserve(3, "ChIJThirdPlace")
     commercial_store.reconcile_express_queue(queued[0]["request_id"], "failed", settled=True)
     reserve(3, "ChIJThirdPlace")
+
+
+@pytest.fixture
+def abandoned_express(api):
+    lead = _confirmed_flow(api)[3]
+    request_id = str(uuid.uuid4())
+    with db.connect() as connection:
+        connection.execute(
+            "INSERT INTO commercial_diagnostics (id, request_id, request_hash, lead_id, product_id, "
+            "grid_size, keyword, status, created_at, confirmed_provider_id, confirmed_reference_id) "
+            "VALUES (?, ?, 'fixture', ?, 'express', 3, 'fixture', 'reserved', ?, 'google_places', 'fixture-place')",
+            (str(uuid.uuid4()), request_id, lead["lead_id"], db.now()),
+        )
+    return request_id, hashlib.sha256(lead["status_token"].encode()).hexdigest()
+
+
+def test_periodic_express_keeps_reservation_on_timeout_or_missing_row(abandoned_express, monkeypatch):
+    from app import express_reconciler
+
+    request_id, digest = abandoned_express
+
+    class Queue:
+        def execute(self, query, args):
+            assert args == ([request_id], [digest])
+            if timeout:
+                raise express_reconciler.psycopg.errors.QueryCanceled("synthetic timeout")
+            return self
+
+        def fetchall(self):
+            return []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(express_reconciler.psycopg, "connect", lambda *args, **kwargs: Queue())
+    timeout = True
+    with pytest.raises(express_reconciler.psycopg.errors.QueryCanceled):
+        express_reconciler.reconcile_batch("isolated")
+    timeout = False
+    assert express_reconciler.reconcile_batch("isolated") == (request_id, 1, 0)
+    assert express_reconciler.reconcile_batch("isolated", request_id) == ("", 0, 0)
+    assert commercial_store.get_diagnostic_by_request(request_id)["queue_settled_at"] is None
+
+
+def test_periodic_express_reconciliation_concurrent_postgresql(abandoned_express):
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    import psycopg
+
+    from app import express_reconciler
+
+    dsn = os.environ.get("GEOGRID_TEST_LIVE_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("requires disposable PostgreSQL migrated through 014")
+    request_id, digest = abandoned_express
+    with psycopg.connect(dsn) as pg:
+        pg.execute(
+            "INSERT INTO geogrid_requests (request_id, idempotency_key, payload_fingerprint, campaign_id, "
+            "contact_name, company_name, email, whatsapp, city, state, keyword, consent_at, status, finished_at, "
+            "budget_reserved_usd, budget_reservation_state) "
+            "VALUES (%s, %s, 'synthetic', 'isolated', 'Fixture', 'Fixture', 'fixture@example.test', "
+            "'+551100000000', 'São Paulo', 'SP', 'fixture', now(), 'failed', now(), 0.01, 'reserved')",
+            (request_id, request_id),
+        )
+        pg.execute("INSERT INTO geogrid_status_tokens(request_id,token_sha256) VALUES (%s,%s)", (request_id, digest))
+
+    assert express_reconciler.reconcile_batch(dsn) == (request_id, 1, 0)
+    with psycopg.connect(dsn) as pg:
+        pg.execute("UPDATE geogrid_requests SET budget_reserved_usd = 0, budget_reservation_state = 'released' "
+                   "WHERE request_id = %s", (request_id,))
+        assert pg.execute("SELECT * FROM geogrid_express_settled_batch(%s::uuid[],%s::text[])",
+                          ([request_id], ["0" * 64])).fetchall() == []
+
+    with db.connect() as connection:
+        connection.execute(
+            "CREATE TRIGGER synthetic_write_failure BEFORE UPDATE OF queue_settled_at "
+            "ON commercial_diagnostics BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END"
+        )
+    with pytest.raises(express_reconciler.sqlite3.IntegrityError):
+        express_reconciler.reconcile_batch(dsn)
+    assert commercial_store.get_diagnostic_by_request(request_id)["queue_settled_at"] is None
+    with db.connect() as connection:
+        connection.execute("DROP TRIGGER synthetic_write_failure")
+
+    with ThreadPoolExecutor(2) as executor:
+        list(executor.map(lambda _: express_reconciler.reconcile_batch(dsn), range(2)))
+    after = commercial_store.get_diagnostic_by_request(request_id)
+    assert after["queue_settled_at"] and after["status"] == "failed"
+    assert express_reconciler.reconcile_batch(dsn) == ("", 0, 0)

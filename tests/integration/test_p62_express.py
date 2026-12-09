@@ -11,7 +11,7 @@ import psycopg
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from app import business_finder, commercial_store, db, landing, main
+from app import business_finder, commercial_store, db, express_reconciler, landing, main
 
 
 def create_lead(client, places_id, email):
@@ -101,6 +101,12 @@ def run():
         for _ in range(2):
             assert pg.execute("SELECT geogrid_cancel_unclaimed_express(%s, %s)", (cancel_id, token_hash)).fetchone() == ("cancelled",)
         assert commercial_store.get_diagnostic_by_request(cancel_id)["queue_settled_at"] is None
+        dsn = psycopg.conninfo.make_conninfo(
+            host="postgres", dbname="geogrid_queue", user="geogrid_homolog",
+            password=os.environ["P62_TEST_POSTGRES_PASSWORD"],
+        )
+        _, checked, settled = express_reconciler.reconcile_batch(dsn)
+        assert (checked, settled) == (2, 1)
         assert status(client, cancelled)["status"] == "cancelled"
         assert commercial_store.get_diagnostic_by_request(cancel_id)["queue_settled_at"]
         pg.execute("UPDATE geogrid_budget SET enabled = true WHERE scope_type = 'system'")

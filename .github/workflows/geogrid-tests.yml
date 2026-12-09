@@ -5,6 +5,7 @@ on:
   pull_request:
     branches:
       - main
+      - feature/p61-landing-lead-capture
   push:
     branches:
       - feature/metricas-zuri

@@ -15,6 +15,7 @@ services:
       - ../../workflows/n8n/sql/007-processor-error-observability.sql:/docker-entrypoint-initdb.d/007-processor-error-observability.sql:ro
       - ../../workflows/n8n/sql/008-safe-retries-and-paid-response-journal.sql:/docker-entrypoint-initdb.d/008-safe-retries-and-paid-response-journal.sql:ro
       - ../../migrations/postgresql/013-express-financial-settlement.sql:/docker-entrypoint-initdb.d/013-express-financial-settlement.sql:ro
+      - ../../migrations/postgresql/014-express-periodic-settlement.sql:/docker-entrypoint-initdb.d/014-express-periodic-settlement.sql:ro
       - postgres-state:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U geogrid_homolog -d geogrid_queue"]
