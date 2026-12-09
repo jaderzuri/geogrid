@@ -45,8 +45,14 @@ BEGIN
     FROM geogrid_requests q
     JOIN geogrid_status_tokens st ON st.request_id = q.request_id
     WHERE q.request_id = p_request_id AND st.token_sha256 = p_status_token_hash
-    FOR UPDATE OF q;
-    IF NOT FOUND THEN
+    FOR UPDATE OF q, st;
+    -- Recheck after the locks so a capability that expired while waiting
+    -- cannot authorize cancellation or its idempotent replay.
+    IF NOT FOUND OR NOT EXISTS (
+        SELECT 1 FROM geogrid_status_tokens st
+        WHERE st.request_id = p_request_id AND st.token_sha256 = p_status_token_hash
+          AND st.revoked_at IS NULL AND st.expires_at > clock_timestamp()
+    ) THEN
         RETURN 'not_confirmed';
     END IF;
     IF r.status = 'failed' AND r.error_category = 'express_cancelled'
