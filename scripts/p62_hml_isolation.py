@@ -19,14 +19,14 @@ CALLBACK = "http://asterix_voip_geogrid-pdf-hml:8000"
 MOCK = "http://zuri-hml-provider-mock:8081"
 SHARED = {"rumw9iop1icqzo80k686u9oyo", "ox61kxx2pnc7g75o45wtd617t", "0o5tpc7rkzf6jrog1g6l4hqv2"}
 DB_NETWORK = "rumw9iop1icqzo80k686u9oyo"
-VOLUME = "geogrid-pdf-hml-data"
+VOLUME = "asterix_voip_geogrid-pdf-hml_geogrid-pdf-hml-data"
 SERVICES = {
     "zuri-hml-fastapi": VOLUME, "zuri-hml-reconciler": VOLUME,
     "zuri-hml-n8n": "geogrid-n8n-hml-data", "zuri-hml-provider-mock": None, PROXY: None,
 }
 ROLES = {"worker": "zuri_hml_n8n", "reconciler": "zuri_hml_reconciler"}
 GATES = {
-    "GEOGRID_DB": "/data/geogrid-hml.sqlite",
+    "GEOGRID_DB": "/data/geogrid.db",
     "ZURI_COMMERCIAL_DIAGNOSTICS_ENABLED": "false",
     "ZURI_N8N_EXPRESS_PIPELINE_ENABLED": "false",
     "GEOGRID_EXPRESS_BASIC_PDF_ENABLED": "false",
@@ -130,7 +130,35 @@ def docker(kind, name):
     return json.loads(result.stdout)[0]
 
 
+def check_service_layout(name, task, network_id, volume):
+    expected = {network_id, DB_NETWORK} if name == PROXY else {network_id}
+    check({entry["Target"] for entry in task["Networks"]} == expected,
+          f"{name}: only approved network memberships")
+    mounts = task["ContainerSpec"].get("Mounts", [])
+    destination = "/home/node/.n8n" if name == "zuri-hml-n8n" else "/data"
+    expected_mounts = {(volume, destination, "volume")} if volume else set()
+    check({(m.get("Source"), m.get("Target"), m.get("Type")) for m in mounts} == expected_mounts,
+          f"{name}: HML volume only")
+    check(task.get("Resources", {}).get("Limits", {}).get("MemoryBytes", 0) > 0,
+          f"{name}: measured explicit memory limit required")
+
+
+def check_reconciler(task, env):
+    check(env.get("GEOGRID_DB") == GATES["GEOGRID_DB"], "reconciler uses HML SQLite")
+    container = task["ContainerSpec"]
+    check(container.get("Args") == ["python", "-m", "app.express_reconciler"],
+          "reconciler command is restricted")
+    check(any(item["SecretName"] == "zuri_hml_reconciler_dsn"
+              and item.get("File", {}).get("Name") == "zuri_hml_reconciler_dsn"
+              for item in container.get("Secrets", [])), "reconciler requires its own DSN secret")
+
+
 def service_policy():
+    nodes = subprocess.run(
+        ["docker", "node", "ls", "--format", "{{.Hostname}}|{{.Status}}|{{.Availability}}|{{.ManagerStatus}}"],
+        capture_output=True, check=True, text=True,
+    ).stdout.splitlines()
+    check(nodes == ["cportal-agenciazuri|Ready|Active|Leader"], "expected single-node ZURI Swarm")
     network = docker("network", NETWORK)
     check(network["Driver"] == "overlay" and network["Internal"] and not network["Attachable"],
           "private internal non-attachable HML overlay")
@@ -145,22 +173,18 @@ def service_policy():
         ).stdout
         check(network["Id"] not in {member["Target"] for member in json.loads(membership) or []},
               "no unexpected services on the HML overlay")
+    app_images = set()
     for name, volume in SERVICES.items():
         spec = docker("service", name)["Spec"]
         task = spec["TaskTemplate"]
         container = task["ContainerSpec"]
-        target_ids = {entry["Target"] for entry in task["Networks"]}
-        expected = {network["Id"], DB_NETWORK} if name == PROXY else {network["Id"]}
-        check(target_ids == expected, f"{name}: only approved network memberships")
+        check_service_layout(name, task, network["Id"], volume)
+        check(spec.get("Mode", {}).get("Replicated", {}).get("Replicas") == 1,
+              f"{name}: one HML replica")
         check(not spec.get("EndpointSpec", {}).get("Ports"), f"{name}: no published ports")
         check(not container.get("Hosts") and not container.get("DNSConfig")
               and not container.get("CapabilityAdd") and not container.get("Privileged", False),
               f"{name}: no extra hosts or extra capabilities")
-        check(not any(x.get("Type") == "bind" for x in container.get("Mounts", [])),
-              f"{name}: no host bind mounts")
-        mounts = {(m.get("Source"), m.get("Target")) for m in container.get("Mounts", [])}
-        destination = "/home/node/.n8n" if name == "zuri-hml-n8n" else "/data"
-        check(mounts == ({(volume, destination)} if volume else set()), f"{name}: HML volume only")
         env = dict(entry.split("=", 1) for entry in container.get("Env", []))
         check(not any(re.search(
             r"(?:^|_)(?:KEY|TOKEN|PASSWORD|PASS|SECRET|DSN|PROXY)(?:$|_)|DATABASE_URL", key, re.I
@@ -168,8 +192,13 @@ def service_policy():
         check(all(x["SecretName"].startswith("zuri_hml_") for x in container.get("Secrets", [])),
               f"{name}: HML secret names only")
         if name in ("zuri-hml-reconciler", "zuri-hml-fastapi"):
+            digest = container["Image"].rpartition("@")[2]
+            check(re.fullmatch(r"sha256:[a-f0-9]{64}", digest), "FastAPI image must be pinned by digest")
+            app_images.add(digest)
             check("node.labels.zuri_hml_data==true" in task.get("Placement", {}).get("Constraints", []),
                   f"{name}: pinned SQLite node")
+        if name == "zuri-hml-reconciler":
+            check_reconciler(task, env)
         if name == "zuri-hml-fastapi":
             check(all(env.get(k) == v for k, v in GATES.items()), "FastAPI ingress and renderer gates closed")
             check(any(CALLBACK.split("//")[1].split(":")[0] in x.get("Aliases", [])
@@ -212,22 +241,43 @@ def service_policy():
                     )
                 check(not default_routes, f"{name}: no default egress route ({table})")
 
+    check(len(app_images) == 1, "FastAPI and reconciler reuse the same approved image digest")
+    holders = subprocess.run(
+        ["docker", "ps", "--filter", f"volume={VOLUME}", "--format",
+         '{{.Label "com.docker.swarm.service.name"}}'],
+        capture_output=True, check=True, text=True,
+    ).stdout.splitlines()
+    check(sorted(holders) == ["zuri-hml-fastapi", "zuri-hml-reconciler"],
+          "only the approved FastAPI and reconciler may hold the existing SQLite volume")
 
-def database_policy():
+
+def check_database_result(result, expected, label):
+    check(result.returncode == 0 and result.stdout.strip() == expected, label)
+
+
+def check_proxy_denial(result):
+    message = result.stderr.lower()
+    check(result.returncode != 0 and re.search(r'\bfatal:\s+no such database: geogrid_queue(?:\s|$)', message)
+          and not re.search(r'password|authentication|timeout|refused|unreachable', message),
+          "PgBouncer must reject production by database name")
+
+
+def database_policy(activation_limit=None, campaign=None):
+    # Fix the connection destination and ignore inherited alternate addresses.
+    import os
+    environment = {k: v for k, v in os.environ.items() if k not in {"PGHOSTADDR", "PGOPTIONS", "PGDATABASE"}}
+
     def sql(identity, command, database=DATABASE):
         return subprocess.run(
             ["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", command,
-             f"service=zuri_hml_{identity} host={PROXY} port=6432 dbname={database} connect_timeout=3"],
-            capture_output=True, text=True, timeout=10,
+             f"service=zuri_hml_{identity} host={PROXY} port=6432 dbname={database} hostaddr= connect_timeout=3 options=-cdefault_transaction_read_only=on"],
+            capture_output=True, text=True, timeout=10, env=environment,
         )
 
     for identity, role in ROLES.items():
         result = sql(identity, "SELECT current_database(), current_user")
-        check(result.returncode == 0 and result.stdout.strip() == f"{DATABASE}|{role}",
-              f"{identity}: real HML database and principal")
-        denied = sql(identity, "SELECT 1", "geogrid_queue")
-        check(denied.returncode != 0 and "no such database: geogrid_queue" in denied.stderr.lower(),
-              f"{identity}: PgBouncer rejected production database before backend")
+        check_database_result(result, f"{DATABASE}|{role}", f"{identity}: real HML database and principal")
+        check_proxy_denial(sql(identity, "SELECT 1", "geogrid_queue"))
         result = sql(identity, """
             SELECT to_regclass('public.geogrid_live_request_discards') IS NOT NULL
               AND to_regclass('public.geogrid_live_depth_tariffs') IS NOT NULL
@@ -244,11 +294,58 @@ def database_policy():
               has_table_privilege(current_user,'public.geogrid_requests','SELECT'),
               has_table_privilege(current_user,'public.geogrid_budget','UPDATE'),
               NOT (SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
-                   FROM pg_roles WHERE rolname=current_user)
+                   FROM pg_roles WHERE rolname=current_user),
+              NOT has_schema_privilege(current_user,'public','CREATE'),
+              NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = current_user::regrole),
+              NOT EXISTS (
+                SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                WHERE n.nspname='public'
+                  AND p.proname IN ('geogrid_reconcile_post_cost','geogrid_reconcile_legacy_reservation',
+                    'geogrid_claim_crm_outbox','geogrid_mark_crm_outbox_delivered',
+                    'geogrid_mark_crm_outbox_failure','geogrid_revoke_status_token')
+                  AND has_function_privilege(current_user,p.oid,'EXECUTE')
+              ),
+              NOT EXISTS (
+                SELECT 1 FROM pg_proc p
+                CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+                WHERE p.oid=to_regprocedure('public.geogrid_express_settled_batch(uuid[],text[])')
+                  AND a.privilege_type='EXECUTE'
+                  AND a.grantee NOT IN (p.proowner,'zuri_hml_reconciler'::regrole)
+              ),
+              NOT EXISTS (
+                SELECT 1 FROM pg_roles r JOIN pg_proc p
+                  ON p.oid=to_regprocedure('public.geogrid_express_settled_batch(uuid[],text[])')
+                WHERE r.rolcanlogin AND NOT r.rolsuper
+                  AND r.oid NOT IN (p.proowner,'zuri_hml_reconciler'::regrole)
+                  AND has_database_privilege(r.oid,current_database(),'CONNECT')
+                  AND has_function_privilege(r.oid,p.oid,'EXECUTE')
+              )
         """)
         rights = "t|t|t|f|f|t" if identity == "reconciler" else "t|t|f|t|t|t"
-        check(result.returncode == 0 and result.stdout.strip() == rights,
-              f"{identity}: 012–014 and least-privilege checks")
+        check_database_result(result, rights + "|t|t|t|t|t", f"{identity}: 012–014 and least-privilege checks")
+    if activation_limit is not None:
+        check_activation(sql, activation_limit, campaign)
+
+
+def check_activation(sql, limit, campaign):
+    check(re.fullmatch(r"0\.\d{1,6}", limit) and float(limit) > 0 and
+          re.fullmatch(r"[a-z0-9_-]{1,80}", campaign or ""), "explicit synthetic budget and campaign required")
+    result = sql("worker", f"""
+      SELECT EXISTS (
+        SELECT 1 FROM public.geogrid_budget s
+        JOIN public.geogrid_budget e ON e.scope_type='event' AND e.scope_key='{campaign}'
+        WHERE s.scope_type='system' AND s.scope_key='default'
+          AND s.enabled AND e.enabled AND NOT s.manual_standard_enabled
+          AND s.max_pending_tasks=9 AND s.new_diagnostics_per_minute=1
+          AND s.estimated_task_cost_usd > 0
+          AND 9 * s.estimated_task_cost_usd <= LEAST(s.daily_cap_usd,e.cap_amount_usd)
+          AND s.daily_cap_usd <= {limit} AND e.cap_amount_usd <= {limit}
+          AND EXISTS (SELECT 1 FROM public.geogrid_retry_policy WHERE policy_key='processor')
+          AND NOT EXISTS (SELECT 1 FROM public.geogrid_requests)
+      )
+    """)
+    check_database_result(result, "t", "activation refused: synthetic financial controls or empty queue unverified")
+
 
 
 def validate_proxy(text):
@@ -303,12 +400,16 @@ def main():
     parser.add_argument("--directory", type=Path)
     parser.add_argument("--bindings", type=Path)
     parser.add_argument("--map-assets", type=Path)
+    parser.add_argument("--activation-limit")
+    parser.add_argument("--campaign")
     args = parser.parse_args()
+    if bool(args.activation_limit) != bool(args.campaign):
+        parser.error("--activation-limit and --campaign must be provided together")
     try:
         if args.action == "swarm":
             service_policy()
         elif args.action == "database":
-            database_policy()
+            database_policy(args.activation_limit, args.campaign)
         elif args.action == "webgl":
             webgl_policy(args.root, args.map_assets)
         else:
