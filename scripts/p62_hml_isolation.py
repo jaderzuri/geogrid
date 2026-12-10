@@ -291,8 +291,8 @@ def database_policy(activation_limit=None, campaign=None):
 
     def sql(identity, command, database=DATABASE):
         return subprocess.run(
-            ["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", command,
-             f"service=zuri_hml_{identity} host={PROXY} port=6432 dbname={database} hostaddr= connect_timeout=3 options=-cdefault_transaction_read_only=on"],
+            ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-c", f"BEGIN READ ONLY; {command}; ROLLBACK;",
+             f"service=zuri_hml_{identity} host={PROXY} port=6432 dbname={database} hostaddr= connect_timeout=3"],
             capture_output=True, text=True, timeout=10, env=environment,
         )
 

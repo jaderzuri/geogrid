@@ -98,9 +98,9 @@ def test_forbidden_database_rights_fail(monkeypatch):
 
     def sql(args, **kwargs):
         query = args[args.index("-c") + 1]
-        if query == "SELECT current_database(), current_user":
+        if "SELECT current_database(), current_user" in query:
             return CompletedProcess(args, 0, "geogrid_homologacao|zuri_hml_n8n\n", "")
-        if query == "SELECT 1":
+        if query == "BEGIN READ ONLY; SELECT 1; ROLLBACK;":
             return CompletedProcess(args, 2, "", "FATAL: no such database: geogrid_queue")
         assert "aclexplode" in query and "pg_auth_members" in query
         return CompletedProcess(args, 0, "t|t|t|t|t|t|t|t|t|t|t\n", "")
