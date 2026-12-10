@@ -338,3 +338,24 @@ dump, espaço dos filesystems de backup/restauração, e janela aprovada
 para snapshot HML e verificação de integridade da restauração. A
 produção fica fora da janela. Depois, valide os mounts reais da nova
 pilha e a ausência de escritor legado antes de abrir ingresso.
+
+Exemplo para dimensionamento, sem valor de aceite: se as medições
+resultarem em 0,5 GB de dump, 1,5 GB de restauração local, 0,5 GB
+temporários de pull, 0,3 GB para SQLite/PDF/n8n, 0,2 GB de logs,
+0,8 GB de crescimento de produção e 0,3 GB adicionais para rollback,
+o subtotal será **4,1 GB**. Com digest FastAPI já local, compare esse
+subtotal mais os incrementos medidos de mock, n8n e proxy com o
+filesystem. Se o FastAPI exigir outros 3,8 GB exclusivos, o mesmo
+cenário sobe para **7,9 GB** antes desses incrementos e excede os
+6,6 GB reportados. Se os artefatos estiverem em filesystems distintos,
+não transfira a folga de um filesystem para o outro.
+
+O verificador lê a configuração efetiva do processo reconciliador
+no próprio contêiner e valida banco, usuário, host e porta sem
+imprimir o DSN. O entrypoint deve terminar com `exec` do processo.
+Para cumprir o teste de privilégios, revise os grants em
+`geogrid_homologacao` e remova `EXECUTE` herdado de `PUBLIC` nas
+funções de administração listadas pelo preflight, somente após
+autorizar a janela e confirmar consumidores HML. A prova em lote
+fica restrita ao reconciliador, ressalvados o proprietário da função
+e os superusuários do cluster. Não conceda a role a outros logins.

@@ -146,7 +146,11 @@ def main():
         docker_root, = docker("info", "--format", "{{.DockerRootDir}}")
         print(json.dumps({"memoria_bytes": mem, "raiz_livre": shutil.disk_usage("/").free,
                           "docker_livre": shutil.disk_usage(docker_root).free}, ensure_ascii=False))
-        print("\n".join(docker("system", "df", "-v")))
+        print("\n".join(docker("system", "df")))
+        for line in docker("system", "df", "-v"):
+            if line.startswith("Containers space usage:"):
+                break
+            print(line)  # image section only; container commands may contain secrets
         print("\n".join(docker("stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}")))
         protected = set(args.retain_images.read_text().splitlines()) if args.retain_images else set()
         inventory(protected)

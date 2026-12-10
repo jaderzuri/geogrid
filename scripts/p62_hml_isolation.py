@@ -197,6 +197,10 @@ def service_policy():
             app_images.add(digest)
             check("node.labels.zuri_hml_data==true" in task.get("Placement", {}).get("Constraints", []),
                   f"{name}: pinned SQLite node")
+        protected_aliases = {CALLBACK.split("//")[1].split(":")[0]: "zuri-hml-fastapi",
+                             "places.googleapis.com": "zuri-hml-provider-mock", PROXY: PROXY}
+        check(all(protected_aliases.get(alias, name) == name for attachment in task["Networks"]
+                  for alias in attachment.get("Aliases", [])), f"{name}: HML DNS aliases not shared")
         if name == "zuri-hml-reconciler":
             check_reconciler(task, env)
         if name == "zuri-hml-fastapi":
@@ -221,6 +225,24 @@ def service_policy():
              "--format", "{{.ID}}"], capture_output=True, check=True, text=True,
         ).stdout.splitlines()
         check(len(containers) == 1, f"{name}: one local HML task to verify")
+        if name == "zuri-hml-reconciler":
+            probe = """
+from psycopg.conninfo import conninfo_to_dict
+try:
+    environment = dict(item.split(b"=", 1) for item in open("/proc/1/environ", "rb").read().split(b"\\0") if b"=" in item)
+    config = conninfo_to_dict(environment[b"GEOGRID_EXPRESS_RECONCILER_DATABASE_URL"].decode())
+    expected = {"host": "zuri-hml-pg", "port": "6432", "dbname": "geogrid_homologacao", "user": "zuri_hml_reconciler"}
+    valid = all(config.get(key) == value for key, value in expected.items())
+    valid &= not (set(config) - set(expected) - {"password", "sslmode", "sslrootcert"})
+except Exception:
+    valid = False
+raise SystemExit(0 if valid else 1)
+"""
+            process = subprocess.run(
+                ["docker", "exec", containers[0], "python", "-c", probe],
+                capture_output=True, timeout=10,
+            )
+            check(process.returncode == 0, "reconciler process uses only the HML proxy and its restricted login")
         if name == PROXY:
             for setting in ("/proc/sys/net/ipv4/ip_forward", "/proc/sys/net/ipv6/conf/all/forwarding"):
                 value = subprocess.run(
