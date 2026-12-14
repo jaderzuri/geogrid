@@ -10,6 +10,7 @@ from typing import Literal
 from uuid import UUID, uuid5
 
 import psycopg
+from psycopg.types.json import Jsonb
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError
 
@@ -22,6 +23,11 @@ from .live_finance import LiveFinanceError, _connect, _lock_shared_ledger
 
 router = APIRouter(prefix="/api/commercial/admin/standard-scans")
 _EVENT = "manual-standard"
+_MAX_OPEN_BATCHES = 3
+
+
+def _permanent_mode() -> bool:
+    return os.environ.get("GEOGRID_MANUAL_COMMERCIAL_ENABLED") == "true"
 
 
 class CompanyScans(BaseModel):
@@ -40,6 +46,9 @@ class StandardBatch(BaseModel):
 
 def _operator(request: Request) -> str:
     _check_origin(request)
+    if (_permanent_mode() and request.method == "POST"
+            and request.headers.get("x-geogrid-manual") != "1"):
+        raise HTTPException(403, "Confirmação de origem da operação ausente.")
     _require_secure_admin_request(request)
     return _require_admin_session(request)
 
@@ -103,7 +112,19 @@ def _quote(connection, modality: str, rows: list[tuple]) -> dict:
         and os.environ.get("GEOGRID_MANUAL_STANDARD_ENABLED") == "true"
         and landing_diagnostics_gate()["enabled"]
     )
+    if _permanent_mode():
+        active = connection.execute("""
+            SELECT EXISTS (SELECT 1 FROM pg_trigger
+                           WHERE tgrelid='public.geogrid_requests'::regclass
+                             AND tgname='geogrid_manual_commercial_guard' AND tgenabled IN ('O','A'))
+                   AND NOT EXISTS (SELECT 1 FROM pg_trigger
+                                   WHERE tgrelid='public.geogrid_requests'::regclass
+                                     AND tgname='geogrid_p0_manual_canary_guard' AND tgenabled <> 'D') AS active
+        """).fetchone()["active"]
+        enabled = enabled and active
     return {
+        "max_pending_tasks": control["max_pending_tasks"] if control else None,
+        "required_capacity": max(row[2] ** 2 for row in rows),
         "enabled": enabled,
         "modality": modality,
         "queries": total_points,
@@ -113,13 +134,90 @@ def _quote(connection, modality: str, rows: list[tuple]) -> dict:
     }
 
 
+def _check_intake_budget(connection, operator: str, total: Decimal) -> None:
+    control = connection.execute("""
+        WITH sys AS (
+            SELECT daily_cap_usd, default_event_cap_usd FROM geogrid_budget
+            WHERE scope_type='system' AND scope_key='default'
+        ), pending AS (
+            SELECT coalesce(sum(total_points * manual_unit_cost_ceiling_usd), 0) AS queued_cost
+            FROM geogrid_requests WHERE campaign_id='manual-standard' AND status='queued'
+              AND budget_reserved_usd=0
+        )
+        SELECT CASE WHEN sys.daily_cap_usd IS NOT NULL THEN
+                       CASE WHEN day.scope_key IS NULL THEN sys.daily_cap_usd
+                            WHEN day.cap_amount_usd IS NOT NULL THEN
+                            least(day.cap_amount_usd,sys.daily_cap_usd)
+                            - day.spent_amount_usd - day.reserved_amount_usd END END
+                   - pending.queued_cost AS daily_free,
+               CASE WHEN sys.default_event_cap_usd IS NOT NULL AND event.cap_amount_usd IS NOT NULL THEN
+                    least(event.cap_amount_usd,sys.default_event_cap_usd)
+                    - event.spent_amount_usd - event.reserved_amount_usd END
+                   - pending.queued_cost AS event_free,
+               (SELECT count(*) FROM geogrid_manual_standard_batches b
+                WHERE b.operator_id=%s AND EXISTS (
+                    SELECT 1 FROM geogrid_requests r WHERE r.manual_batch_id=b.batch_id
+                      AND (r.status IN ('queued','claimed','scan_created','submitting',
+                                        'submission_uncertain','submitted','processing')
+                           OR (r.status='partial' AND r.finished_at IS NULL)
+                           OR r.budget_reserved_usd>0))) AS open_batches
+        FROM sys CROSS JOIN pending
+        LEFT JOIN geogrid_budget day ON day.scope_type='daily'
+             AND day.scope_key=to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD')
+        LEFT JOIN geogrid_budget event ON event.scope_type='event' AND event.scope_key='manual-standard'
+    """, (operator,)).fetchone()
+    if not control or any(control[key] is None or total > control[key]
+                          for key in ("daily_free", "event_free")):
+        raise HTTPException(409, "Orçamento diário ou do evento insuficiente para a fila.")
+    if control["open_batches"] >= _MAX_OPEN_BATCHES:
+        raise HTTPException(429, "Limite de lotes em andamento para o operador.")
+
+
+class ManualBusiness(BaseModel):
+    name: str = Field(min_length=2, max_length=200, pattern=r"\S")
+    lat: float = Field(gt=-90, lt=90)
+    lng: float = Field(ge=-180, le=180)
+
+
+@router.post("/businesses", status_code=201)
+def register_manual_business(body: ManualBusiness, request: Request):
+    _operator(request)
+    if request.headers.get("x-geogrid-manual") != "1":
+        raise HTTPException(403, "Confirmação de origem da operação ausente.")
+    name = body.name.strip()
+    if len(name) < 2:
+        raise HTTPException(422, "Informe o nome da empresa.")
+    business_id = db.upsert_business({**body.model_dump(), "name": name})
+    return {"id": business_id, "name": name}
+
+
+@router.get("")
+def batch_history(request: Request):
+    operator = _operator(request)
+    try:
+        with _connect() as connection:
+            rows = connection.execute("""
+                SELECT batch_id, created_at
+                FROM geogrid_manual_standard_batches
+                WHERE operator_id = %s ORDER BY created_at DESC, batch_id DESC LIMIT 25
+            """, (operator,)).fetchall()
+            return {"batches": rows}
+    except (LiveFinanceError, psycopg.Error) as error:
+        raise HTTPException(503, "Fila financeira indisponível.") from error
+
+
 @router.post("/quote")
 def quote_batch(body: StandardBatch, request: Request):
-    _operator(request)
+    operator = _operator(request)
     rows = _rows(body)
     try:
         with _connect() as connection:
             quote = _quote(connection, body.modality, rows)
+            if _permanent_mode() and quote["enabled"]:
+                try:
+                    _check_intake_budget(connection, operator, quote["total_usd"])
+                except HTTPException as error:
+                    quote.update(enabled=False, blocked_reason=error.detail)
             return {key: str(value) if isinstance(value, Decimal) else value
                     for key, value in quote.items()}
     except (LiveFinanceError, psycopg.Error) as error:
@@ -154,10 +252,31 @@ def enqueue_batch(body: StandardBatch, request: Request, idempotency_key: UUID =
             """, (_EVENT,)).fetchone()
             if not event:
                 raise HTTPException(503, "Orçamento do evento Standard manual indisponível.")
-            connection.execute("""
-                INSERT INTO geogrid_manual_standard_batches (batch_id, operator_id, fingerprint)
-                VALUES (%s, %s, %s)
-            """, (idempotency_key, operator, fingerprint))
+            if _permanent_mode():
+                _check_intake_budget(connection, operator, quote["total_usd"])
+                approval = {
+                    "operator": operator, "batch_id": str(idempotency_key),
+                    "total_usd": str(quote["total_usd"]),
+                    "requests": {
+                        str(uuid5(idempotency_key, str(index))): {
+                            "business_id": business_id, "keyword": keyword, "grid_size": size,
+                            "spacing_km": spacing, "points": size ** 2,
+                            "priority": 2 if body.modality == "priority" else 1,
+                            "unit_ceiling": float(quote["unit_cost_usd"]),
+                        }
+                        for index, (business_id, keyword, size, spacing, _) in enumerate(rows)
+                    },
+                }
+                connection.execute("""
+                    INSERT INTO geogrid_manual_standard_batches
+                        (batch_id, operator_id, fingerprint, commercial_approval)
+                    VALUES (%s, %s, %s, %s)
+                """, (idempotency_key, operator, fingerprint, Jsonb(approval)))
+            else:
+                connection.execute("""
+                    INSERT INTO geogrid_manual_standard_batches (batch_id, operator_id, fingerprint)
+                    VALUES (%s, %s, %s)
+                """, (idempotency_key, operator, fingerprint))
             for index, (business_id, keyword, size, spacing, name) in enumerate(rows):
                 request_id = uuid5(idempotency_key, str(index))
                 connection.execute("""
@@ -196,6 +315,42 @@ def read_batch(batch_id: UUID, request: Request):
             return {"batch_id": batch_id, "researches": rows}
     except (LiveFinanceError, psycopg.Error) as error:
         raise HTTPException(503, "Fila financeira indisponível.") from error
+
+
+def _owned_scan(batch_id: UUID, request_id: UUID, request: Request) -> dict:
+    operator = _operator(request)
+    try:
+        with _connect() as connection:
+            row = connection.execute("""
+                SELECT r.scan_id FROM geogrid_requests r
+                JOIN geogrid_manual_standard_batches b ON b.batch_id=r.manual_batch_id
+                WHERE b.batch_id=%s AND b.operator_id=%s AND r.request_id=%s
+            """, (batch_id, operator, request_id)).fetchone()
+    except (LiveFinanceError, psycopg.Error) as error:
+        raise HTTPException(503, "Fila financeira indisponível.") from error
+    if not row or not row["scan_id"]:
+        raise HTTPException(404, "Pesquisa indisponível.")
+    try:
+        return db.get_external_scan("t2s-landing", row["scan_id"])
+    except db.ExternalScanNotFoundError as error:
+        raise HTTPException(404, "Pesquisa indisponível.") from error
+
+
+@router.get("/{batch_id}/researches/{request_id}")
+def read_research(batch_id: UUID, request_id: UUID, request: Request):
+    from .external_api import _public_scan
+
+    return _public_scan(_owned_scan(batch_id, request_id, request))
+
+
+@router.get("/{batch_id}/researches/{request_id}/pdf")
+async def research_pdf(batch_id: UUID, request_id: UUID, request: Request):
+    from .server_reports import basic_pdf
+
+    scan = _owned_scan(batch_id, request_id, request)
+    if scan["external_status"] not in {"done", "partial"}:
+        raise HTTPException(409, "Pesquisa ainda em processamento.")
+    return await basic_pdf([scan])
 
 
 @router.get("/{batch_id}/companies/{business_id}/pdf")

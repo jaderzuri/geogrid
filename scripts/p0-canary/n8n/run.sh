@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 3 ]]; then
-  echo "Usage: bash run.sh normal|lost|journal workflow-02.json workflow-03.json" >&2
+  echo "Usage: bash run.sh normal|lost|journal|commercial workflow-02.json workflow-03.json" >&2
   exit 2
 fi
-case "$1" in normal|lost|journal) ;; *) exit 2 ;; esac
+case "$1" in normal|lost|journal|commercial) ;; *) exit 2 ;; esac
 source02=$(realpath "$2")
 source03=$(realpath "$3")
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -36,15 +36,25 @@ psql -c "UPDATE geogrid_budget SET enabled=true,daily_cap_usd=.1,default_event_c
 batch=aaaaaaaa-0000-4000-8000-000000000001
 req=$(python3 -c "from uuid import UUID,uuid5; print(uuid5(UUID('$batch'),'0'))")
 psql -v "batch_id=$batch" -v "request_id=$req" -v business_id=1 -v keyword=fixture < "$repo/scripts/p0-canary/install.sql"
+if [[ "$1" == commercial ]]; then
+  psql < "$repo/scripts/p0-canary/disable.sql"
+  psql < "$repo/scripts/manual-commercial/install.sql"
+  # Synthetic currency only. Keep the nine-task cap unchanged.
+  psql -c "UPDATE geogrid_budget SET cap_amount_usd=.0198 WHERE scope_type='event' AND scope_key='manual-standard';
+           UPDATE geogrid_budget SET manual_standard_enabled=true WHERE scope_type='system' AND scope_key='default';"
+else
 psql -c "INSERT INTO geogrid_manual_standard_batches(batch_id,operator_id,fingerprint) VALUES ('$batch','fixture','fixture');
 INSERT INTO geogrid_requests (request_id,idempotency_key,payload_fingerprint,campaign_id,contact_name,company_name,email,whatsapp,city,state,google_maps_url,keyword,consent_at,total_points,manual_business_id,manual_batch_id,grid_size,spacing_km,standard_priority,manual_unit_cost_ceiling_usd) VALUES ('$req','fixture','fixture','manual-standard','','Fixture','','','','','','fixture',now(),9,1,'$batch',3,1,1,.001);"
+fi
 psql < "$repo/scripts/p0-canary/install-worker.sql"
 psql -c "ALTER ROLE p0_worker LOGIN PASSWORD 'fixture-worker-only';"
 docker exec -i -e PGPASSWORD=fixture-worker-only "$pg" psql -h 127.0.0.1 -X \
   -U p0_worker -d geogrid_queue -v ON_ERROR_STOP=1 \
   < "$repo/scripts/p0-canary/check-worker.sql"
-psql -v "allowed_request=$req" < "$script_dir/check-other-uuid.sql"
-psql < "$script_dir/check-existing-queue.sql"
+if [[ "$1" != commercial ]]; then
+  psql -v "allowed_request=$req" < "$script_dir/check-other-uuid.sql"
+  psql < "$script_dir/check-existing-queue.sql"
+fi
 
 docker run -d --pull=never --network "$name" --network-alias mock --name "$mock" -e "REQUEST_ID=$req" -e "SCENARIO=${1:-normal}" -e MOCK_DATAFORSEO_USER=fixture -e MOCK_DATAFORSEO_PASSWORD=fixture -v "$script_dir/mock.py:/tmp/mock.py:ro" -v "$repo/tests/integration/mock_services.py:/tmp/mock_services.py:ro" python:3.12-slim python /tmp/mock.py >/dev/null
 docker run -d --pull=never --network "$name" --name "$n8n" --entrypoint sh -e HTTP_PROXY= -e HTTPS_PROXY= -e ALL_PROXY= -e http_proxy= -e https_proxy= -e all_proxy= -e NO_PROXY=mock,postgres -e no_proxy=mock,postgres -e N8N_DIAGNOSTICS_ENABLED=false -e N8N_VERSION_NOTIFICATIONS_ENABLED=false -v "$PWD/w2.json:/tmp/w2.json:ro" -v "$PWD/w3.json:/tmp/w3.json:ro" n8nio/n8n:1.123.21 -c 'sleep 600' >/dev/null
@@ -56,6 +66,9 @@ for i in 2 3; do docker exec "$n8n" n8n import:workflow --input="/tmp/w$i.json" 
 execute() { docker exec "$n8n" n8n execute --id="P0MockWorkflow0$1" > "execute-$1.log" 2>&1; }
 state() { psql -c "SELECT status,task_post_authorization_count,budget_reservation_state,(SELECT count(*) FROM geogrid_tasks WHERE request_id='$req' AND task_id IS NOT NULL) FROM geogrid_requests WHERE request_id='$req'"; }
 case "${1:-normal}" in
+commercial)
+  source "$script_dir/commercial.sh"
+  ;;
 lost)
   execute 2
   [[ $(state) == 'submission_uncertain|1|held_uncertain|0' ]] || { state; exit 1; }

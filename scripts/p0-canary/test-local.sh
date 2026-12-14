@@ -10,4 +10,4 @@ for f in scripts/p0-canary/install-worker.sql scripts/p0-canary/remove-worker.sq
   docker exec -i "$cid" psql -X -q -U postgres -d geogrid_queue -v ON_ERROR_STOP=1 < "$f"
 done
 ep=$(docker port "$cid" 5432/tcp)
-GEOGRID_TEST_LIVE_POSTGRES_DSN="postgresql://postgres:p0_local_fixture@$ep/geogrid_queue" "${PYTHON:-python}" -m pytest -xq --tb=short -p no:cacheprovider tests/test_p0_manual_canary_postgresql.py
+GEOGRID_TEST_LIVE_POSTGRES_DSN="postgresql://postgres:p0_local_fixture@$ep/geogrid_queue" "${PYTHON:-python}" -m pytest -xq --tb=short -p no:cacheprovider "${1:-tests/test_p0_manual_canary_postgresql.py}"
