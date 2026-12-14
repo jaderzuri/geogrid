@@ -80,6 +80,11 @@ jobs:
           python -m pytest -q tests
 
 
+      - name: Validar controle do canário em PostgreSQL descartável
+        run: |
+          docker pull postgres:16-alpine
+          bash scripts/p0-canary/test-local.sh
+
       - name: Publicar amostras sintéticas para revisão
         uses: actions/upload-artifact@v4
         with:
