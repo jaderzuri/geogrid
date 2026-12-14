@@ -180,3 +180,66 @@ Referência do SQL obtida em PostgreSQL 16 descartável, com migrações até 01
 | `geogrid_ready_to_finalize` | `9f9c2f87c5b9f5399667a5bf9be59334` |
 | `geogrid_recover_expired_work` | `05221be5d27adc9b4b25fec341fd9dc1` |
 | `geogrid_save_post_response` | `070e2ad22c447e6672ca34fcd368162b` |
+
+## Gate de privilégios do n8n em 14/12
+
+**PASS administrativo, NO-GO operacional.** A auditoria fornecida pelo operador de `geogrid_queue` confirmou que `geogrid_homolog_worker` não é superusuária, não pode alterar `session_replication_role`, não pode assumir as roles proprietárias e não tem DML direto nas cinco tabelas examinadas. A consulta não encontrou funções SECURITY DEFINER acessíveis nos esquemas auditados. Os dois exports examinados dos workflows 02 e 03 referenciam a mesma credencial PostgreSQL. A configuração relatada dessa credencial indica essa role. Ainda é necessário conferir o vínculo em todos os nós PostgreSQL das revisões ativas e o destino efetivo. Uma amostra de `pg_stat_activity` sem conexões do n8n não demonstra a identidade do executor.
+
+O teste negativo em PostgreSQL 16 descartável criou uma role sem DML, com SELECT nas tabelas e EXECUTE explícito em `public.geogrid_claim_processor_request(text)`. A chamada retornou `42501: permission denied for table geogrid_requests`, com zero pedidos, tarefas e reservas. Portanto, EXECUTE e SELECT, por si sós, não tornam o claim operacional sob SECURITY INVOKER. Isso reproduz a incompatibilidade de privilégios observada, sem comprovar que a mesma assinatura e o mesmo schema são resolvidos pela sessão ativa do n8n. O teste anterior com login operacional e funções intermediárias de escopo restrito completou o canário simulado, preservou a guarda por UUID e negou DML direto e alteração de trigger. Nenhum teste usou a credencial real ou o banco de produção.
+
+### Conferência da sessão e ACLs
+
+No n8n, identifique nas revisões ativas o ID da credencial em cada nó PostgreSQL do 02 e 03. Confira host, porta, banco e usuário na configuração e inventarie outros workflows ativos com o mesmo ID. Se o operador puder abrir uma sessão de leitura com esse mesmo login e destino, confirme a resolução efetiva sem executar nenhum nó financeiro:
+
+```sql
+BEGIN READ ONLY;
+SELECT current_database(), session_user, current_user,
+       inet_server_addr(), inet_server_port(), current_setting('search_path'),
+       to_regprocedure('geogrid_claim_processor_request(text)')::oid AS claim_resolvido,
+       to_regprocedure('geogrid_claim_pending_tasks(text,integer)')::oid AS polling_resolvido;
+ROLLBACK;
+```
+
+Em uma sessão administrativa de leitura no banco confirmado, consulte as permissões efetivas da role. Atualize o nome apenas se a credencial ativa indicar outro. A presença de um wrapper em schema diferente ou de um overload exige comparação com a resolução da sessão acima.
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SELECT n.nspname AS esquema, p.oid AS oid_local, p.oid::regprocedure AS assinatura,
+       p.prosecdef AS security_definer,
+       has_schema_privilege('geogrid_homolog_worker', n.oid, 'USAGE') AS uso_schema,
+       has_function_privilege('geogrid_homolog_worker', p.oid, 'EXECUTE') AS pode_executar
+FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+WHERE p.proname IN (
+    'geogrid_claim_processor_request', 'geogrid_claim_next_request',
+    'geogrid_prepare_tasks', 'geogrid_authorize_task_post',
+    'geogrid_journal_paid_response', 'geogrid_claim_paid_response_recovery',
+    'geogrid_save_post_response', 'geogrid_mark_paid_response_recovered',
+    'geogrid_log_post_outcomes', 'geogrid_record_processor_error',
+    'geogrid_mark_failed_points_reported', 'geogrid_claim_pending_tasks',
+    'geogrid_record_task_result', 'geogrid_ready_to_finalize',
+    'geogrid_finalize_request', 'geogrid_recover_expired_work',
+    'geogrid_list_unreported_failures', 'geogrid_mark_smartgrid_reported'
+)
+ORDER BY 1,3;
+
+SELECT c.relname AS tabela,
+       has_table_privilege('geogrid_homolog_worker', c.oid, 'SELECT') AS leitura_integral,
+       has_any_column_privilege('geogrid_homolog_worker', c.oid, 'SELECT') AS alguma_leitura,
+       has_any_column_privilege('geogrid_homolog_worker', c.oid, 'UPDATE') AS alguma_escrita
+FROM pg_class c
+WHERE c.oid IN ('public.geogrid_requests'::regclass, 'public.geogrid_tasks'::regclass,
+                'public.geogrid_budget'::regclass, 'public.geogrid_execution_logs'::regclass,
+                'public.geogrid_retry_policy'::regclass, 'public.geogrid_paid_response_journal'::regclass)
+ORDER BY 1;
+
+SELECT a.attname,
+       has_column_privilege('geogrid_homolog_worker', a.attrelid, a.attnum, 'SELECT') AS pode_ler
+FROM pg_attribute a
+WHERE a.attrelid='public.geogrid_requests'::regclass
+  AND a.attname IN ('request_id','scan_id','finished_at','status')
+ORDER BY 1;
+ROLLBACK;
+```
+
+Se o 02/03 tiver um caminho já seguro e funcional, reutilize-o. Se ficar comprovado que essa role chama diretamente as funções SECURITY INVOKER sem os privilégios requeridos, o ajuste candidato é reutilizar a role de login existente e expor somente as operações necessárias por wrappers em schema dedicado, com owner sem login, caminhos de busca seguros e sem EXECUTE para PUBLIC. Restrinja a leitura direta do 03 às colunas exigidas pela recuperação. Preserve as funções financeiras atuais e a guarda por UUID. Verifique o impacto nos demais consumidores antes de propor qualquer mudança de schema ou resolução de funções. Nenhum GRANT ou mudança de credencial foi aplicado.
