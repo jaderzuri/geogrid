@@ -13,6 +13,7 @@ from psycopg.types.json import Jsonb
 
 from app import db, main, server_reports
 from psycopg import sql
+from psycopg.conninfo import make_conninfo
 from uuid import uuid5
 
 
@@ -41,8 +42,11 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         connection.execute(command)
         connection.execute("UPDATE public.geogrid_budget SET manual_standard_enabled=false WHERE scope_type='system'")
         connection.execute(Path("scripts/manual-commercial/install.sql").read_text().split("\n", 1)[1])
+        connection.execute(Path("scripts/p0-canary/install-worker.sql").read_text().split("\n", 1)[1])
+        connection.execute("ALTER ROLE p0_worker LOGIN PASSWORD 'isolated-worker-fixture'")
         connection.execute("UPDATE public.geogrid_budget SET manual_standard_enabled=true WHERE scope_type='system'")
         connection.execute("UPDATE geogrid_retry_policy SET response_recovery_enabled=true WHERE policy_key='processor'")
+    worker_dsn = make_conninfo(dsn, user="p0_worker", password="isolated-worker-fixture")
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "manual.db")
     for key, value in {
         "GEOGRID_FINANCE_DATABASE_URL": dsn,
@@ -113,7 +117,7 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
             assert other.get(path).json()["batches"] == []
             assert other.post(path, json={**payload, "approved_total_usd": ".009"}, headers=headers).status_code == 409
 
-        with psycopg.connect(dsn, row_factory=dict_row) as connection:
+        with psycopg.connect(worker_dsn, row_factory=dict_row) as connection:
             task = connection.execute(
                 "SELECT * FROM geogrid_claim_processor_request('claim')"
             ).fetchone()
@@ -136,7 +140,7 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         points = [{k: point[k] for k in ("row", "col", "lat", "lng")} for point in scan["points"]]
         assert len(points) == 9
         args = (request_id, claim, scan["scan_id"])
-        with psycopg.connect(dsn) as connection:
+        with psycopg.connect(worker_dsn) as connection:
             assert connection.execute("""
                 SELECT geogrid_prepare_tasks(%s,%s,%s,%s,%s,%s,%s)
             """, (*args, scan["business_id"], scan["center"]["lat"], scan["center"]["lng"], Jsonb(points))).fetchone()[0]
@@ -145,7 +149,7 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
             assert client.post("/api/external/scans", headers=worker, json=invalid).status_code == 403
         def authorize(args):
             try:
-                with psycopg.connect(dsn) as connection:
+                with psycopg.connect(worker_dsn) as connection:
                     return connection.execute("SELECT geogrid_authorize_task_post(%s,%s,%s)", args).fetchone()[0]
             except psycopg.Error as exc:
                 return str(exc).splitlines()[0]
@@ -157,8 +161,20 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         assert authorize(args) is not True
 
         # A lost response leaves only the paid authorization, no recoverable receipt.
-        with psycopg.connect(dsn) as connection:
+        with psycopg.connect(worker_dsn) as connection:
+            assert connection.execute("""
+                SELECT geogrid_record_processor_error(
+                    %s,%s,'Paid DataForSEO task_post - No Automatic Retry',
+                    'SUBMISSION_UNCERTAIN','ECONNRESET','fixture-post',NULL
+                )
+            """, (request_id, claim)).fetchone()[0]
             assert not connection.execute("SELECT * FROM geogrid_claim_paid_response_recovery('no-receipt')").fetchall()
+        assert authorize(args) is not True
+        with psycopg.connect(dsn) as connection:
+            assert connection.execute("""
+                SELECT status,budget_reservation_state,budget_reserved_usd
+                FROM geogrid_requests WHERE request_id=%s
+            """, (request_id,)).fetchone() == ("submission_uncertain", "held_uncertain", Decimal(".009"))
             assert connection.execute("""
                 SELECT count(*) FROM geogrid_tasks
                 WHERE request_id=%s AND post_attempt_count=1 AND task_id IS NULL
@@ -166,10 +182,10 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
 
         post = [{**point, "task_id": f"{request_id}-{i}", "cost": ".0006", "status_code": 20100}
                 for i, point in enumerate(points)]
-        with psycopg.connect(dsn) as connection:
+        with psycopg.connect(worker_dsn) as connection:
             assert connection.execute("SELECT geogrid_journal_paid_response(%s,%s,'fixture',%s)",
                                       (request_id, claim, Jsonb({"fixture": post}))).fetchone()[0]
-        with psycopg.connect(dsn) as connection:
+        with psycopg.connect(worker_dsn) as connection:
             recovered = connection.execute("SELECT * FROM geogrid_claim_paid_response_recovery('after-restart')").fetchone()
             assert recovered[0] == request_id
             assert connection.execute("SELECT geogrid_save_post_response(%s,%s,%s,%s)",
@@ -178,7 +194,7 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
                                       (request_id, recovered[5])).fetchone()[0]
         assert authorize(args) is not True
         # Poll using a new connection after persisting task IDs.
-        with psycopg.connect(dsn) as connection:
+        with psycopg.connect(worker_dsn) as connection:
             polled = connection.execute("""
                 SELECT task_id,row_index,col_index,claim_token,latitude,longitude
                 FROM geogrid_claim_pending_tasks('poll-restart', 9)
@@ -188,7 +204,7 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
                     for task_id, row, col, _, lat, lng in polled]
         res = client.post(f"/api/external/scans/{scan['scan_id']}/points", headers=worker, json={"points": received})
         assert res.status_code == 200, res.text
-        with psycopg.connect(dsn) as connection:
+        with psycopg.connect(worker_dsn) as connection:
             for task_id, row, col, token, _, _ in polled:
                 assert connection.execute("""
                     SELECT geogrid_record_task_result(%s,%s::smallint,%s::smallint,%s,%s,

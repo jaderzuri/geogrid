@@ -15,7 +15,7 @@ Com `max_pending_tasks=9`, pedidos 3×3 podem ser enfileirados para várias pala
 ## Checklist de homologação e rollout
 
 1. Homologue a credencial não administrativa do PR #16, os vínculos ativos de 02 e 03 e a ausência de caminhos de envio alternativos. Valide os backups de produção e a capacidade. Sem acesso à VPS, este PR não comprova essas condições.
-2. Em PostgreSQL descartável, aplique as migrações vigentes e homologue as duas transações abaixo com a guarda provisória instalada e histórico prévio. Rode os testes de API e complete 02 e 03 com provedores simulados usando a role restrita. Valide também a renderização PDF e a grade no ambiente de homologação com um resultado sintético. Os testes locais deste PR exercitam FastAPI, SQLite, funções do processador e journal real em PostgreSQL, com PDF substituído por fixture. Eles não executam os workflows n8n nem fazem validação visual do PDF.
+2. Em PostgreSQL descartável, aplique as migrações vigentes e homologue as duas transações abaixo com a guarda provisória instalada e histórico prévio. Rode os testes de API e complete 02 e 03 com provedores simulados usando a role restrita. Valide também a renderização PDF e a grade no ambiente de homologação com um resultado sintético. Os testes locais deste PR exercitam FastAPI, SQLite, funções do processador e journal real em PostgreSQL sob o login restrito p0_worker, com PDF substituído por fixture. Eles não executam os workflows n8n nem fazem validação visual do PDF.
 3. Apenas após homologação e aprovação específica, feche a entrada manual no FastAPI e no PostgreSQL e concilie fila, leases e reservas. Execute a instalação no banco `geogrid_queue` com `psql` e `ON_ERROR_STOP`:
 
    ```bash
@@ -42,3 +42,5 @@ bash scripts/p0-canary/test-local.sh tests/test_manual_commercial_postgresql.py
 python -m pytest -q tests/test_n8n_queue_artifacts.py tests/test_commercial_api.py tests/test_external_api.py
 node --check app/static/commercial-admin.js
 ```
+
+Resultado local: **39 testes aprovados**. Foram 37 testes de API e artefatos versionados, um teste PostgreSQL do Standard existente com 1.470 tarefas simuladas e um teste PostgreSQL da nova guarda com login operacional. A nova integração verificou origem e sessão, teto diário, rejeição de outro operador, concorrência da mesma chave, tentativa de adulteração, reserva retida após falha de POST, recuperação do journal, finalização e rollback. A validação de sintaxe do JavaScript passou. Nenhum provedor pago foi chamado.
