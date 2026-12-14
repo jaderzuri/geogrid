@@ -11,10 +11,19 @@ Os exports de 02 (`loc2fjlj6X4JSG8s`, 13 nós PostgreSQL) e 03 (`klP02zKE5nKZjn2
 - O login lê diretamente apenas as quatro colunas de `geogrid_requests` que o 03 usa na recuperação após reinício. A role executora sem login tem as permissões dos caminhos conhecidos, incluindo remoção de pontos preparados antes do envio e gravação dos eventos internos de status da fila antiga. Isso não ativa consumidores de CRM.
 - A guarda por UUID permanece no caminho original de reserva e autorização. A instalação da credencial é independente da habilitação do Standard manual.
 
+## Checklist antes de apresentar a troca para aprovação
+
+- [x] Backup PostgreSQL de produção com checksum e restauração em banco descartável.
+- [x] Backup SQLite de produção com checksum e abertura de cópia descartável, `PRAGMA integrity_check` aprovado e 22 tabelas. [Evidência e caminho](P0-CANARY-PRODUCTION-CHECKS.md#evidência-do-backup-sqlite-de-produção).
+- [ ] Reconferir o arquivo SQLite e seu checksum antes da janela efetiva de implantação.
+- [ ] Fechar o inventário de credenciais nas revisões ativas de 02 e 03 e registrar os outros workflows que usam a credencial compartilhada.
+
+As aprovações para troca controlada, instalação ou habilitação e execução paga continuam separadas.
+
 ## Sequência proposta
 
 1. Na VPS, confira os IDs internos das credenciais de todos os nós PostgreSQL das duas **revisões ativas** e os demais workflows que usam a credencial antiga. Registre as associações e as revisões para rollback. Compare as funções com as referências homologadas e revalide fila, leases, reservas, recibos incertos, imagem e saúde da VPS.
-2. Reconfirme o checksum do backup restaurável de `geogrid_queue`. Priorize a [cópia SQLite de produção e o teste de abertura](P0-CANARY-PRODUCTION-CHECKS.md#backup-sqlite-consistente-e-verificação-da-cópia). Esse procedimento não grava no volume de origem.
+2. Reconfirme o checksum do backup restaurável de `geogrid_queue`. Reconfirme também o [arquivo SQLite de produção já validado](P0-CANARY-PRODUCTION-CHECKS.md#evidência-do-backup-sqlite-de-produção) e seu checksum antes da janela.
 3. Após aprovação específica, mantenha o Standard manual desabilitado, confirme `PG_ID` e aplique somente a camada operacional:
 
    ```bash

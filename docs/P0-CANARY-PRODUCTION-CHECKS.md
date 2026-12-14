@@ -74,9 +74,23 @@ ROLLBACK;
 
 Uma role superusuária, capaz de trocar o modo de replicação ou de assumir o owner pode contornar a guarda. Registre essa condição como bloqueio até demonstrar o controle efetivo no caminho ativo.
 
+## Evidência do backup SQLite de produção
+
+**PASS em 14/12/2026, conforme saída fornecida pelo operador da VPS.** O snapshot foi criado pela API SQLite Backup a partir do contêiner de `asterix_voip_geogrid`, do volume `asterix_voip_geogrid_geogrid-data` montado em `/data` e de `GEOGRID_DB=/data/geogrid.db`. O FastAPI seguiu em execução. A abertura de uma cópia descartável passou em `PRAGMA integrity_check`, com **22 tabelas**. O checksum retornou `OK`.
+
+- Produção: `/home/zuri/backups/geogrid-prod/geogrid-prod-gD3Q9B1m.db`.
+- Homologação: `/home/zuri/geogrid-hml-backup-20261211.db`.
+
+Antes da janela efetiva, reconfirme a presença e o checksum do backup de produção já validado:
+
+```bash
+test -s /home/zuri/backups/geogrid-prod/geogrid-prod-gD3Q9B1m.db &&
+  sha256sum -c /home/zuri/backups/geogrid-prod/geogrid-prod-gD3Q9B1m.db.sha256
+```
+
 ## Backup SQLite consistente e verificação da cópia
 
-Confirme previamente que o mount real do FastAPI é `asterix_voip_geogrid_geogrid-data:/data`, que `GEOGRID_DB` aponta para `/data/geogrid.db` e que o Docker ainda tem a imagem carregada. Após aprovação, execute em Bash na VPS. A API SQLite Backup lê o snapshot com WAL quando presente. O volume é montado somente para leitura e o dump não sai da VPS. Em caso de incompatibilidade com WAL ou permissões, pare e investigue. Não faça cópia bruta do SQLite ativo.
+Se for necessário produzir outro snapshot, confirme previamente que o mount real do FastAPI é `asterix_voip_geogrid_geogrid-data:/data`, que `GEOGRID_DB` aponta para `/data/geogrid.db` e que o Docker ainda tem a imagem carregada. Após aprovação, execute em Bash na VPS. A API SQLite Backup lê o snapshot com WAL quando presente. O volume é montado somente para leitura e o dump não sai da VPS. Em caso de incompatibilidade com WAL ou permissões, pare e investigue. Não faça cópia bruta do SQLite ativo.
 
 ```bash
 (

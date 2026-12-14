@@ -5,6 +5,7 @@
 ## Evidências e limites
 
 - Backup PostgreSQL de produção restaurado em PG16 isolado com checksum, 13 tabelas e política system/default. Os backups HML já foram restaurados e não precisam ser repetidos. Não inclua dumps ou seus dados no Git.
+- O [backup SQLite de produção](P0-CANARY-PRODUCTION-CHECKS.md#evidência-do-backup-sqlite-de-produção) passou na abertura de uma cópia descartável com `PRAGMA integrity_check`, 22 tabelas e checksum OK. Reconferir o arquivo antes da janela.
 - Os grafos observados de 02 e 03 mostram o ramo manual, a autorização persistida antes do POST, o GET por task ID e a conclusão protegida. As execuções observadas não provam a revisão exata ou processamento real. O branch manual evita Google Places. A recuperação usa journal e não reexecuta o POST no grafo inspecionado.
 - O bloqueio Live tem contabilidade própria e seus limites são preservados. Standard cria o dia UTC na reclamação elegível, sob o lock compartilhado. O evento manual precisa existir antes da entrada.
 - O orçamento interno para nove tarefas de US$ 0,001 é US$ 0,009. A tabela recebida do provedor indica US$ 0,0006 por bloco Maps Standard. O custo-base de US$ 0,0054 presume um bloco por tarefa e uma única submissão. Confirme tarifa, adicionais e tratamento de tarefas rejeitadas antes do canário.
@@ -38,7 +39,7 @@ A captura de produção confirma que o caminho apresentado no 02 e no 03 usa `ge
    sha256sum -c /home/zuri/backups/geogrid-prod/geogrid_queue-RjFbvpaE.dump.sha256
    ```
 
-   Se o backup não cobrir a janela de mudança, gere um novo dump restrito ao banco certo com `pg_dump -Fc`, verifique SHA-256 e restaure em PG16 descartável sem rede. Preserve o mount de origem. A mudança do ambiente FastAPI pode recriar uma tarefa Swarm. Confirme imagem, volume SQLite existente, valor anterior e saúde. Antes do canário que grava uma pesquisa, verifique também backup restaurável do SQLite de produção via API SQLite Backup, sem copiar um arquivo ativo isolado do WAL.
+   Se o backup não cobrir a janela de mudança, gere um novo dump restrito ao banco certo com `pg_dump -Fc`, verifique SHA-256 e restaure em PG16 descartável sem rede. Preserve o mount de origem. A mudança do ambiente FastAPI pode recriar uma tarefa Swarm. Confirme imagem, volume SQLite existente, valor anterior e saúde. Antes da janela, reconfirme a presença e o checksum do SQLite de produção já restaurado.
 
 2. Após aprovação de mudança, copie apenas os scripts revisados do SHA aprovado para a sessão administrativa. Defina `PG_ID` com o ID confirmado na inspeção, e `LOTE`, `PEDIDO`, `EMPRESA_ID`, `PALAVRA_CHAVE` com os valores aprovados no canal operacional. Verifique o vínculo localmente:
 
