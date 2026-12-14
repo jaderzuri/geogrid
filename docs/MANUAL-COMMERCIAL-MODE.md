@@ -15,7 +15,7 @@ Com `max_pending_tasks=9`, pedidos 3×3 podem ser enfileirados para várias pala
 ## Checklist de homologação e rollout
 
 1. Homologue a credencial não administrativa do PR #16, os vínculos ativos de 02 e 03 e a ausência de caminhos de envio alternativos. Valide os backups de produção e a capacidade. Sem acesso à VPS, este PR não comprova essas condições.
-2. Em PostgreSQL descartável, aplique as migrações vigentes e homologue as duas transações abaixo com a guarda provisória instalada e histórico prévio. Rode os testes de API e complete 02 e 03 com provedores simulados usando a role restrita. Valide também a renderização PDF e a grade no ambiente de homologação com um resultado sintético. Os testes locais deste PR exercitam FastAPI, SQLite, funções do processador e journal real em PostgreSQL sob o login restrito p0_worker, com PDF substituído por fixture. Eles não executam os workflows n8n nem fazem validação visual do PDF.
+2. Em PostgreSQL descartável, aplique as migrações vigentes e homologue as duas transações abaixo com a guarda provisória instalada e histórico prévio. Rode os testes de API e complete 02 e 03 com provedores simulados usando a role restrita. Valide também a renderização PDF e a grade no ambiente de homologação com um resultado sintético. O [relatório de homologação 3×3](MANUAL-COMMERCIAL-3X3-ACCEPTANCE.md) registra o ensaio n8n com simuladores, a verificação visual do PDF e o teste FastAPI/SQLite separado. A verificação real de produção permanece pendente.
 3. Apenas após homologação e aprovação específica, feche a entrada manual no FastAPI e no PostgreSQL e concilie fila, leases e reservas. Execute a instalação no banco `geogrid_queue` com `psql` e `ON_ERROR_STOP`:
 
    ```bash

@@ -216,3 +216,4 @@ td {
 .standard-heatmap [data-rank="top"] { background: #a9d7aa; }
 .standard-heatmap [data-rank="mid"] { background: #f3df90; }
 .standard-heatmap [data-rank="low"] { background: #edb39b; }
+.standard-heatmap [data-rank="outside"] { background: #efaaaa; }

@@ -437,10 +437,13 @@ async function showStandardHeatmap(path) {
     for (let index = 0; index < scan.total; index++) {
       const point = positions.get(index);
       const cell = document.createElement("span");
-      cell.textContent = point?.rank ?? (point?.status === "failed" ? "Erro" :
-        point?.status === "no_results" ? "Sem resultado" : "Pendente");
-      cell.dataset.rank = point?.rank <= 3 ? "top" : point?.rank <= 10 ? "mid" :
-        point?.rank <= 20 ? "low" : "none";
+      const rank = point?.rank;
+      const ranked = Number.isInteger(rank) && rank > 0 && rank <= 20;
+      cell.textContent = ranked ? String(rank) : ["error", "failed"].includes(point?.status) ? "Erro" :
+        point?.status === "no_results" ? "Sem resultado" :
+        point?.status === "ok" ? "Fora do Top 20" : "Pendente";
+      cell.dataset.rank = ranked ? (rank <= 3 ? "top" : rank <= 10 ? "mid" : "low") :
+        point?.status === "ok" ? "outside" : "none";
       cell.title = `Linha ${Math.floor(index / scan.grid_size) + 1}, coluna ${index % scan.grid_size + 1}`;
       grid.append(cell);
     }

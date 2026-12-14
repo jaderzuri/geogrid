@@ -12,6 +12,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app import db, main, server_reports
+from app.grid import make_grid
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from uuid import uuid5
@@ -21,6 +22,15 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
     dsn = os.environ.get("GEOGRID_TEST_LIVE_POSTGRES_DSN")
     if not dsn:
         pytest.skip("requires disposable PostgreSQL migrated through 011")
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "manual.db")
+    db.init_db()
+    historical_business = db.upsert_business({"name": "Grupo Rps — fixture", "lat": -23.5, "lng": -46.6})
+    historical = db.create_scan(historical_business, "pesquisa histórica sintética", 3, 1, -23.5, -46.6)
+    for index, point in enumerate(make_grid(-23.5, -46.6, 3, 1), start=1):
+        db.save_point(historical, point, index, "ok", [], None)
+    db.finish_scan(historical, "done", {"arp": 5, "found_pct": 100}, [])
+    historical_snapshot = db.get_scan(historical)
+    assert historical_snapshot["business_name"] == "Grupo Rps — fixture"
     with psycopg.connect(dsn) as connection:
         installed = connection.execute("SELECT to_regclass('geogrid_manual_standard_batches')").fetchone()[0]
         if not installed:
@@ -36,7 +46,7 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         request = uuid5(batch, "0")
         command = Path("scripts/p0-canary/install.sql").read_text().split("\n", 1)[1]
         for name, value in {"request_id": str(request), "batch_id": str(batch),
-                            "business_id": "1", "keyword": "palavra sintética"}.items():
+                            "business_id": str(historical_business + 1), "keyword": "palavra sintética"}.items():
             command = command.replace(f":'{name}'", sql.Literal(value).as_string(connection))
     with psycopg.connect(dsn, autocommit=True) as connection:
         connection.execute(command)
@@ -47,7 +57,7 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         connection.execute("UPDATE public.geogrid_budget SET manual_standard_enabled=true WHERE scope_type='system'")
         connection.execute("UPDATE geogrid_retry_policy SET response_recovery_enabled=true WHERE policy_key='processor'")
     worker_dsn = make_conninfo(dsn, user="p0_worker", password="isolated-worker-fixture")
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "manual.db")
+    assert db.get_scan(historical) == historical_snapshot
     for key, value in {
         "GEOGRID_FINANCE_DATABASE_URL": dsn,
         "GEOGRID_MANUAL_STANDARD_ENABLED": "true",
@@ -247,3 +257,5 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
             SELECT spent_amount_usd, reserved_amount_usd FROM geogrid_budget
             WHERE scope_type='event' AND scope_key='manual-standard'
         """).fetchone() == (Decimal(".0054"), Decimal("0"))
+
+    assert db.get_scan(historical) == historical_snapshot
