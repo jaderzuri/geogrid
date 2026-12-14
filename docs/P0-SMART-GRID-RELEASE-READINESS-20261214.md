@@ -21,6 +21,10 @@ python -m pytest -q tests/test_n8n_queue_artifacts.py tests/test_commercial_api.
 
 O primeiro comando cria um PostgreSQL local descartável, aplica o esquema versionado e testa a instalação, a chamada FastAPI, concorrência, recuperação de recibo, polling, finalização e remoção com preservação do ledger. Usa somente fixtures sintéticas. Não execute contra um banco existente. Nenhum teste executou o n8n ativo. Veja a [evidência do ensaio n8n isolado](P0-N8N-ISOLATED-REHEARSAL.md) e a [checagem final da VPS e do SQLite](P0-CANARY-PRODUCTION-CHECKS.md). A correspondência dos snapshots ativos permanece um gate.
 
+## Gate da credencial operacional
+
+A captura de produção confirma que o caminho apresentado no 02 e no 03 usa `geogrid`, uma role superusuária. O [plano de troca da credencial](P0-N8N-WORKER-CUTOVER.md) deve ser aprovado e validado antes de instalar a guarda ou habilitar o Standard. Mantenha a credencial administrativa para os demais usos existentes.
+
 ## Operação autorizada futuramente
 
 1. Inspecione em leitura a tarefa FastAPI, o ID da imagem e o uso de memória e disco. Compare os grafos ativos e a definição de `geogrid_claim_next_request(text)` e `geogrid_authorize_task_post(uuid,uuid,text)` com 011. Confirme que nenhuma outra credencial ou workflow submete o evento manual sem a função financeira. Confirme que o dia UTC, fila e reservas estão compatíveis.
