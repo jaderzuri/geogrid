@@ -19,7 +19,7 @@ bash scripts/p0-canary/test-local.sh
 python -m pytest -q tests/test_n8n_queue_artifacts.py tests/test_commercial_api.py tests/test_external_api.py
 ```
 
-O primeiro comando cria um PostgreSQL local descartável, aplica o esquema versionado e testa a instalação, a chamada FastAPI, concorrência, recuperação de recibo, polling, finalização e remoção com preservação do ledger. Usa somente fixtures sintéticas. Não execute contra um banco existente. Nenhum teste executou o n8n ativo. A homologação ponta a ponta dos dois workflows em processo n8n com simuladores e a correspondência dos snapshots ativos ainda são gates.
+O primeiro comando cria um PostgreSQL local descartável, aplica o esquema versionado e testa a instalação, a chamada FastAPI, concorrência, recuperação de recibo, polling, finalização e remoção com preservação do ledger. Usa somente fixtures sintéticas. Não execute contra um banco existente. Nenhum teste executou o n8n ativo. Veja a [evidência do ensaio n8n isolado](P0-N8N-ISOLATED-REHEARSAL.md) e a [checagem final da VPS e do SQLite](P0-CANARY-PRODUCTION-CHECKS.md). A correspondência dos snapshots ativos permanece um gate.
 
 ## Operação autorizada futuramente
 
