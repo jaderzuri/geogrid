@@ -200,3 +200,19 @@ td {
     width: 100%;
   }
 }
+
+.standard-heatmap {
+  display: grid;
+  gap: 0.25rem;
+  max-width: 32rem;
+}
+.standard-heatmap > span {
+  padding: 0.35rem;
+  color: #17231b;
+  background: #e4e8e5;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.standard-heatmap [data-rank="top"] { background: #a9d7aa; }
+.standard-heatmap [data-rank="mid"] { background: #f3df90; }
+.standard-heatmap [data-rank="low"] { background: #edb39b; }

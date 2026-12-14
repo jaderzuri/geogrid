@@ -41,20 +41,41 @@
           </select></label>
           <a id="manual-live-link" href="/" hidden>Abrir painel Live</a>
           <div id="standard-fields">
-            <p>Cadastre empresas no <a href="/">painel de pesquisa</a> e use os IDs da lista abaixo.
-              Separe palavras-chave com |. Cada linha representa uma empresa.</p>
-            <ul id="standard-companies"></ul>
-            <label>Importar CSV <input id="standard-csv-file" type="file" accept=".csv,text/csv"></label>
-            <label>Lista CSV
-              <textarea id="standard-csv" rows="5" required
-                placeholder="business_id,keywords,grid_size,spacing_km"></textarea>
+            <label>Empresa <select id="standard-companies"></select></label>
+            <details>
+              <summary>Cadastrar empresa</summary>
+              <label>Nome <input id="standard-new-name" maxlength="200"></label>
+              <label>Latitude <input id="standard-new-lat" type="number" step="any"></label>
+              <label>Longitude <input id="standard-new-lng" type="number" step="any"></label>
+              <button type="button" id="standard-new-business">Salvar empresa</button>
+            </details>
+            <label>Palavras-chave (separe com |)
+              <input id="standard-keywords" maxlength="2100">
             </label>
+            <label>Grade
+              <select id="standard-grid">
+                <option value="3">3 × 3</option>
+                <option value="5">5 × 5</option>
+                <option value="7">7 × 7</option>
+                <option value="9">9 × 9</option>
+              </select>
+            </label>
+            <label>Espaçamento em km <input id="standard-spacing" type="number" min="0.01" max="50" step="any" value="1"></label>
+            <details>
+              <summary>Importar várias empresas por CSV</summary>
+              <label>Arquivo CSV <input id="standard-csv-file" type="file" accept=".csv,text/csv"></label>
+              <label>Lista CSV (se preenchida, será usada na estimativa)
+                <textarea id="standard-csv" rows="5" placeholder="business_id,keywords,grid_size,spacing_km"></textarea>
+              </label>
+            </details>
             <button type="submit">Calcular estimativa</button>
-            <button type="button" id="standard-confirm" disabled>Confirmar lote</button>
+            <button type="button" id="standard-confirm" disabled>Confirmar custo e enfileirar</button>
             <button type="button" id="standard-refresh" disabled>Atualizar andamento</button>
           </div>
           <p id="standard-status" role="status"></p>
+          <label>Histórico de lotes <select id="standard-history"><option value="">Selecione um lote</option></select></label>
           <ul id="standard-progress"></ul>
+          <section id="standard-heatmap" aria-label="Grade de posições"></section>
         </form>
       </details>
       <details class="panel" id="prospect-settings">

@@ -290,6 +290,13 @@ const standardMode = document.getElementById("standard-modality");
 const standardCsv = document.getElementById("standard-csv");
 const standardStatus = document.getElementById("standard-status");
 const standardProgress = document.getElementById("standard-progress");
+const standardCompanies = document.getElementById("standard-companies");
+const standardKeywords = document.getElementById("standard-keywords");
+const standardGrid = document.getElementById("standard-grid");
+const standardSpacing = document.getElementById("standard-spacing");
+const standardHistory = document.getElementById("standard-history");
+const standardHeatmap = document.getElementById("standard-heatmap");
+const manualHeaders = { "X-GeoGrid-Manual": "1" };
 const standardConfirm = document.getElementById("standard-confirm");
 const standardRefresh = document.getElementById("standard-refresh");
 const standardPath = "/api/commercial/admin/standard-scans";
@@ -301,21 +308,65 @@ function resetStandardQuote() {
   standardConfirm.disabled = true;
 }
 
+async function loadStandardCompanies(selected) {
+  const companies = await requestJson("/api/businesses");
+  standardCompanies.replaceChildren(...companies.map((company) => new Option(company.name, company.id)));
+  if (selected) standardCompanies.value = String(selected);
+}
+
+async function loadStandardHistory(selected) {
+  const { batches } = await requestJson(standardPath);
+  standardHistory.replaceChildren(new Option("Selecione um lote", ""), ...batches.map((batch) =>
+    new Option(`${new Date(batch.created_at).toLocaleString("pt-BR")} · ${batch.batch_id}`, batch.batch_id)
+  ));
+  if (selected) standardHistory.value = selected;
+}
+
 standardForm.closest("details").addEventListener("toggle", async (event) => {
   if (!event.currentTarget.open) return;
   try {
-    const companies = await requestJson("/api/businesses");
-    const items = companies.map((company) => {
-      const item = document.createElement("li");
-      item.textContent = `${company.id} · ${company.name}`;
-      return item;
-    });
-    document.getElementById("standard-companies").replaceChildren(...items);
-    standardRefresh.disabled = !sessionStorage.getItem(standardStorage);
+    const pending = JSON.parse(sessionStorage.getItem(standardStorage) || "null");
+    await Promise.all([loadStandardCompanies(), loadStandardHistory(pending?.batch_id)]);
+    standardRefresh.disabled = !standardHistory.value;
   } catch (error) {
     standardStatus.textContent = error.message;
   }
 });
+
+document.getElementById("standard-new-business").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const name = document.getElementById("standard-new-name").value.trim();
+  const latitude = document.getElementById("standard-new-lat").value;
+  const longitude = document.getElementById("standard-new-lng").value;
+  if (!name || !latitude || !longitude) {
+    standardStatus.textContent = "Informe o nome e as duas coordenadas.";
+    return;
+  }
+  button.disabled = true;
+  try {
+    const company = await requestJson(`${standardPath}/businesses`, {
+      method: "POST", headers: manualHeaders,
+      body: JSON.stringify({ name, lat: Number(latitude), lng: Number(longitude) }),
+    });
+    await loadStandardCompanies(company.id);
+    resetStandardQuote();
+    standardStatus.textContent = "Empresa cadastrada.";
+  } catch (error) {
+    standardStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function standardPayload() {
+  if (standardCsv.value.trim()) return { modality: standardMode.value, csv_text: standardCsv.value };
+  return { modality: standardMode.value, companies: [{
+    business_id: Number(standardCompanies.value),
+    keywords: standardKeywords.value.split("|").map((word) => word.trim()).filter(Boolean),
+    grid_size: Number(standardGrid.value),
+    spacing_km: Number(standardSpacing.value),
+  }] };
+}
 
 standardMode.addEventListener("change", async () => {
   resetStandardQuote();
@@ -338,7 +389,9 @@ standardMode.addEventListener("change", async () => {
     if (standardMode.value === "live") standardStatus.textContent = error.message;
   }
 });
-standardCsv.addEventListener("input", resetStandardQuote);
+for (const field of [standardCsv, standardCompanies, standardKeywords, standardGrid, standardSpacing]) {
+  field.addEventListener("input", resetStandardQuote);
+}
 document.getElementById("standard-csv-file").addEventListener("change", async (event) => {
   resetStandardQuote();
   const file = event.target.files[0];
@@ -352,33 +405,76 @@ document.getElementById("standard-csv-file").addEventListener("change", async (e
 standardForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   resetStandardQuote();
-  const payload = { modality: standardMode.value, csv_text: standardCsv.value };
+  const payload = standardPayload();
   try {
     const quote = await requestJson(`${standardPath}/quote`, {
-      method: "POST", body: JSON.stringify(payload),
+      method: "POST", headers: manualHeaders, body: JSON.stringify(payload),
     });
-    if (payload.modality !== standardMode.value || payload.csv_text !== standardCsv.value) return;
+    if (JSON.stringify(payload) !== JSON.stringify(standardPayload())) return;
     const cost = quote.total_usd == null ? "indisponível" : `US$ ${quote.total_usd}`;
     standardStatus.textContent = `${quote.researches} pesquisas · ${quote.queries} consultas · estimativa ${cost}.`;
     if (quote.enabled) {
       proposedStandard = { ...payload, approved_total_usd: quote.total_usd };
       standardConfirm.disabled = false;
     } else {
-      standardStatus.textContent += " Modalidade indisponível no momento.";
+      const capacityBlocked = quote.max_pending_tasks !== null && quote.required_capacity > quote.max_pending_tasks;
+      standardStatus.textContent += capacityBlocked
+        ? ` Esta grade precisa de ${quote.required_capacity} vagas por pesquisa. A fila tem limite de ${quote.max_pending_tasks}.`
+        : ` ${quote.blocked_reason || "Modalidade indisponível no momento."}`;
     }
   } catch (error) {
     standardStatus.textContent = error.message;
   }
 });
 
+async function showStandardHeatmap(path) {
+  try {
+    const scan = await requestJson(path);
+    const grid = document.createElement("div");
+    grid.className = "standard-heatmap";
+    grid.style.gridTemplateColumns = `repeat(${scan.grid_size}, minmax(0, 1fr))`;
+    const positions = new Map(scan.points.map((point) => [point.row * scan.grid_size + point.col, point]));
+    for (let index = 0; index < scan.total; index++) {
+      const point = positions.get(index);
+      const cell = document.createElement("span");
+      cell.textContent = point?.rank ?? (point?.status === "failed" ? "Erro" :
+        point?.status === "no_results" ? "Sem resultado" : "Pendente");
+      cell.dataset.rank = point?.rank <= 3 ? "top" : point?.rank <= 10 ? "mid" :
+        point?.rank <= 20 ? "low" : "none";
+      cell.title = `Linha ${Math.floor(index / scan.grid_size) + 1}, coluna ${index % scan.grid_size + 1}`;
+      grid.append(cell);
+    }
+    const title = document.createElement("h3");
+    title.textContent = scan.keyword;
+    standardHeatmap.replaceChildren(title, grid);
+  } catch (error) {
+    standardStatus.textContent = error.message;
+  }
+}
+
 async function refreshStandard() {
   try {
-    const pending = JSON.parse(sessionStorage.getItem(standardStorage) || "null");
-    if (!pending?.batch_id) return;
-    const result = await requestJson(`${standardPath}/${pending.batch_id}`);
+    const batchId = standardHistory.value;
+    if (!batchId) return;
+    const result = await requestJson(`${standardPath}/${batchId}`);
+    if (standardHistory.value !== batchId) return;
     const rows = result.researches.map((research) => {
       const item = document.createElement("li");
-      item.textContent = `${research.company_name} · ${research.keyword} · ${research.status} · ${research.completed_points}/${research.total_points}`;
+      item.textContent = `${research.company_name} · ${research.keyword} · ${research.status} · ${research.completed_points}/${research.total_points} `;
+      if (research.scan_id) {
+        const path = `${standardPath}/${batchId}/researches/${research.request_id}`;
+        const view = document.createElement("button");
+        view.type = "button";
+        view.textContent = "Ver grade";
+        view.addEventListener("click", () => showStandardHeatmap(path));
+        item.append(view);
+        if (["done", "partial"].includes(research.status)) {
+          const report = document.createElement("a");
+          report.href = `${path}/pdf`;
+          report.textContent = " PDF";
+          item.append(report);
+        }
+      }
       return item;
     });
     const completed = new Map();
@@ -391,7 +487,7 @@ async function refreshStandard() {
       if (group.length < 3 || group.some((research) => research.status !== "done")) continue;
       const item = document.createElement("li");
       const link = document.createElement("a");
-      link.href = `${standardPath}/${pending.batch_id}/companies/${business}/pdf`;
+      link.href = `${standardPath}/${batchId}/companies/${business}/pdf`;
       link.textContent = `PDF consolidado · ${group[0].company_name}`;
       item.append(link);
       rows.push(item);
@@ -415,9 +511,10 @@ standardConfirm.addEventListener("click", async () => {
     const key = previous?.body === body ? previous.key : crypto.randomUUID();
     sessionStorage.setItem(standardStorage, JSON.stringify({ body, key, batch_id: previous?.body === body ? previous.batch_id : null }));
     const result = await requestJson(standardPath, {
-      method: "POST", body, headers: { "Idempotency-Key": key },
+      method: "POST", body, headers: { ...manualHeaders, "Idempotency-Key": key },
     });
     sessionStorage.setItem(standardStorage, JSON.stringify({ body, key, batch_id: result.batch_id }));
+    await loadStandardHistory(result.batch_id);
     standardRefresh.disabled = false;
     await refreshStandard();
     resetStandardQuote();
@@ -427,6 +524,12 @@ standardConfirm.addEventListener("click", async () => {
   }
 });
 standardRefresh.addEventListener("click", refreshStandard);
+standardHistory.addEventListener("change", () => {
+  standardProgress.replaceChildren();
+  standardHeatmap.replaceChildren();
+  standardRefresh.disabled = !standardHistory.value;
+  if (standardHistory.value) refreshStandard();
+});
 
 const depthStatus = document.getElementById("live-depth-status");
 const depthInput = document.getElementById("live-depth");
