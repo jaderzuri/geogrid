@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - release/manual-commercial-3x3-v1
+      - feature/phase-2a-main-page
   push:
     branches:
       - feature/metricas-zuri
