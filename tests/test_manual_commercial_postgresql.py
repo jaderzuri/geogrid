@@ -112,6 +112,9 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         assert quote.status_code == 200, quote.text
         assert quote.json()["queries"] == 9
         assert Decimal(quote.json()["total_usd"]) == Decimal(".009")
+        plan, = quote.json()["research_plan"]
+        assert plan["queries"] == 9 and plan["grid_size"] == 3
+        assert Decimal(plan["estimated_usd"]) == Decimal(".009")
         large = client.post(path + "/quote", headers=csrf, json={
             "companies": [{"business_id": business, "keywords": ["palavra sintética"], "grid_size": 5}],
         }).json()

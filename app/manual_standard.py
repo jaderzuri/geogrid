@@ -230,6 +230,19 @@ def quote_batch(body: StandardBatch, request: Request):
                     _check_intake_budget(connection, operator, quote["total_usd"])
                 except HTTPException as error:
                     quote.update(enabled=False, blocked_reason=error.detail)
+            price = quote["unit_cost_usd"]
+            quote["research_plan"] = [
+                {
+                    "business_id": business_id,
+                    "business_name": name,
+                    "keyword": keyword,
+                    "grid_size": size,
+                    "spacing_km": spacing,
+                    "queries": size ** 2,
+                    "estimated_usd": str(size ** 2 * price) if price else None,
+                }
+                for business_id, keyword, size, spacing, name in rows
+            ]
             return {key: str(value) if isinstance(value, Decimal) else value
                     for key, value in quote.items()}
     except (LiveFinanceError, psycopg.Error) as error:

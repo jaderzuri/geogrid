@@ -53,6 +53,19 @@ def test_live_capture_reprocess_dedup_top20_and_permissions(tmp_path, monkeypatc
         assert client.post(path).status_code == 403
         assert prospecting.exportable_prospects() == []
         monkeypatch.setenv("ZURI_PROSPECTING_DATA_USE_APPROVED", "true")
+        preview = client.post(path, params={"dry_run": True}).json()
+        assert preview == {
+            "dry_run": True, "captured": 0, "raw_candidates": 9,
+            "distinct_candidate_keys": 2, "with_phone": 2,
+        }
+        assert prospecting.exportable_prospects() == []
+        batch_path = "/api/commercial/admin/prospects/reprocess-page"
+        assert client.post(batch_path, json={"dry_run": False}).status_code == 422
+        page = client.post(batch_path, json={"business_id": business, "limit": 1}).json()
+        assert page["items"] == [{"scan_id": scan_id, **preview}]
+        assert page["through_id"] == scan_id and page["next_after_id"] is None
+        empty_page = client.post(batch_path, json={"after_id": scan_id, "through_id": scan_id}).json()
+        assert empty_page["items"] == []
         first = client.post(path).json()
         assert first["captured"] == 9
         assert first["unique_candidates"] == 1
@@ -72,6 +85,11 @@ def test_live_capture_reprocess_dedup_top20_and_permissions(tmp_path, monkeypatc
                 WHERE lead_id IS NULL AND diagnostic_id IS NULL AND result_rank = 22
             """).fetchone()[0] == 9
         assert len(prospecting.exportable_prospects()) == 1
+        second_page = client.get("/api/commercial/admin/prospects", params={"offset": 1}).json()
+        assert second_page["items"] == [] and second_page["summary"]["unique_companies"] == 1
+        export = client.get("/api/commercial/admin/export/prospects.csv", params={"excel": True})
+        assert export.content.startswith(b"\xef\xbb\xbfname;phone;")
+        assert "'+55 11 91234-5678" in export.text
 
 
 def test_prospect_observations_and_positions_follow_scan_and_keyword_filters(tmp_path, monkeypatch):
