@@ -754,6 +754,7 @@ def test_competitor_contacts_and_point_positions_are_rendered_without_inference(
         assert mobile.locator(".competitor-name").bounding_box()["width"] >= 250
         help_page.locator("#compExpand").click()
         assert help_page.locator("#compExpand").get_attribute("aria-pressed") == "true"
+        assert help_page.locator("#compCard").bounding_box()["width"] >= width - 20
         if width == 390:
             assert help_page.locator(".competitor-table-scroll").evaluate("(el) => el.scrollWidth > el.clientWidth")
         if evidence_dir := os.environ.get("GEOGRID_TEST_PDF_EVIDENCE"):

@@ -312,6 +312,13 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         assert imported["items"][0]["captured"] == depth
         assert client.post(path + "/recover", headers=csrf, json=recover).json()["items"][0]["captured"] == 0
         export_path = "/api/commercial/admin/export/prospects.csv"
+        candidate = client.get("/api/commercial/admin/prospects").json()["items"][0]
+        history_path = f"/api/commercial/admin/prospects/{candidate['id']}/history"
+        assert client.get(history_path).json()["summary"]["observations"] == 1
+        assert client.get("/api/commercial/admin/prospects/audit").json()["totals"]["companies"] == depth
+        selected = client.get(export_path, params={"selected_ids": candidate["id"], "excel": True})
+        assert len(selected.text.splitlines()) == 2
+
         export = client.get(export_path, params={"q": "sintético 1", "excel": True})
         assert b"Concorrente sint" in export.content and b"Concorrente sint\xc3\xa9tico 2;" not in export.content
         async def offline_pdf(scans):
@@ -328,7 +335,11 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
             assert other.get(research_path + "/pdf").status_code == 404
             assert other.post(path + "/recover", headers=csrf, json=recover).json()["items"] == []
             assert other.get("/api/commercial/admin/prospects").json()["items"] == []
-            assert b"Concorrente" not in other.get(export_path, params={"excel": True}).content
+            assert other.get(history_path).status_code == 404
+            assert other.get("/api/commercial/admin/prospects/audit").json()["totals"]["companies"] == 0
+            assert b"Concorrente" not in other.get(export_path, params={
+                "excel": True, "selected_ids": candidate["id"],
+            }).content
 
 
     with psycopg.connect(dsn, autocommit=True) as connection:

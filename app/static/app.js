@@ -799,6 +799,7 @@ function renderCompetitors() {
   const s = S.scan, list = s.competitors || [];
   $("#compCard").classList.toggle("hidden", !list.length);
   const me = myKey();
+  $("#compLeads").href = Number.isInteger(s.id) ? `/api/commercial/admin?scan_id=${s.id}#prospects` : "/api/commercial/admin#prospects";
   const query = $("#compSearch").value.trim().toLocaleLowerCase("pt-BR");
   if (competitorScan !== s.id) {
     competitorScan = s.id;

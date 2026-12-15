@@ -897,4 +897,8 @@ standardRecoverForm.addEventListener("submit", async (event) => {
     standardRecoverApply.disabled = !recoveryPreview;
   }
 });
-if (location.hash === "#prospects") document.querySelector('[data-kind="prospects"]').click();
+if (location.hash === "#prospects") {
+  const scanId = new URLSearchParams(location.search).get("scan_id");
+  if (/^[1-9]\d*$/.test(scanId ?? "")) document.getElementById("candidate-scan-id").value = scanId;
+  document.querySelector('[data-kind="prospects"]').click();
+}
