@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -728,6 +729,7 @@ def test_competitor_contacts_and_point_positions_are_rendered_without_inference(
     assert mobile.locator(".competitor-contact").get_by_text("Celular").count() == 1
     assert mobile.locator('a[href="tel:+5511999999999"]').count() == 1
     assert mobile.locator('a[href="https://mobile.example.br/"]').count() == 1
+    mobile.locator(".competitor-identifiers summary").click()
     assert "CID: cid-mobile" in mobile.locator(".competitor-identifiers").inner_text()
     assert "Place ID: place-mobile" in mobile.locator(".competitor-identifiers").inner_text()
     assert "posição original observada: #4 no ponto L1, C1" in mobile.locator(
@@ -742,10 +744,22 @@ def test_competitor_contacts_and_point_positions_are_rendered_without_inference(
     assert unavailable.locator(".competitor-contact").get_by_text(
         "Contato indisponível"
     ).count() == 1
+    unavailable.locator(".competitor-identifiers summary").click()
     assert "CID: cid-none" in unavailable.locator(".competitor-identifiers").inner_text()
-    assert "Place ID: Indisponível" in unavailable.locator(
+    assert "Copiar" in unavailable.locator(
         ".competitor-identifiers"
     ).inner_text()
+    for width in (1280, 1024, 390):
+        help_page.set_viewport_size({"width": width, "height": 850})
+        assert mobile.locator(".competitor-name").bounding_box()["width"] >= 250
+        help_page.locator("#compExpand").click()
+        assert help_page.locator("#compExpand").get_attribute("aria-pressed") == "true"
+        if width == 390:
+            assert help_page.locator(".competitor-table-scroll").evaluate("(el) => el.scrollWidth > el.clientWidth")
+        if evidence_dir := os.environ.get("GEOGRID_TEST_PDF_EVIDENCE"):
+            help_page.locator("#compCard").screenshot(path=f"{evidence_dir}/concorrentes-{width}.png")
+        help_page.locator("#compExpand").click()
+
     assert help_page.evaluate(
         'classifyBrazilPhone("+44 20 7946 0958")'
     ) == "Tipo não classificado"

@@ -7,6 +7,7 @@ on:
       - main
       - release/manual-commercial-3x3-v1
       - feature/phase-2a-main-page
+      - release/gtm-p0-p1-prospecting-v1
   push:
     branches:
       - feature/metricas-zuri
@@ -87,6 +88,7 @@ jobs:
           docker pull postgres:16-alpine
           bash scripts/p0-canary/test-local.sh
           bash scripts/p0-canary/test-local.sh tests/test_manual_commercial_postgresql.py
+          GEOGRID_TEST_STANDARD_DEPTH=100 bash scripts/p0-canary/test-local.sh tests/test_manual_commercial_postgresql.py
 
       - name: Publicar amostras sintéticas para revisão
         uses: actions/upload-artifact@v4
@@ -94,6 +96,6 @@ jobs:
           name: geogrid-p512b1-amostras
           path: |
             ${{ runner.temp }}/geogrid-report-samples/*.pdf
-            ${{ runner.temp }}/geogrid-report-samples/mapa-interativo.png
+            ${{ runner.temp }}/geogrid-report-samples/*.png
           if-no-files-found: error
           retention-days: 14

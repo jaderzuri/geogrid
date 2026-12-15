@@ -269,3 +269,33 @@ async def test_inflight_pdf_coalesces_and_separate_jobs_are_bounded(monkeypatch)
     with pytest.raises(HTTPException):
         await server_reports.basic_pdf([example_scan("falha", 3)])
     assert (await server_reports.basic_pdf([example_scan("próximo", 3)])).body == b"%PDF-next"
+
+
+@pytest.mark.asyncio
+async def test_renderer_lock_coordinates_processes(tmp_path, monkeypatch):
+    import asyncio
+    import sys
+
+    monkeypatch.setattr(server_reports.tempfile, "gettempdir", lambda: str(tmp_path))
+    fixture = """
+import fcntl, sys
+with open(sys.argv[1], 'w') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    print('ready', flush=True)
+    sys.stdin.readline()
+"""
+    worker = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", fixture, str(tmp_path / "geogrid-pdf-render.lock"),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+    )
+    try:
+        assert await asyncio.wait_for(worker.stdout.readline(), 5) == b"ready\n"
+        monkeypatch.setattr(server_reports, "_RENDER_WAIT", 0.1)
+        with pytest.raises(HTTPException, match="ocupado"):
+            async with server_reports._renderer_admission():
+                pass
+    finally:
+        worker.stdin.close()
+        await asyncio.wait_for(worker.wait(), 5)
+    async with server_reports._renderer_admission():
+        assert worker.returncode == 0

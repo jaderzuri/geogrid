@@ -144,7 +144,9 @@ class ExternalPointIn(ExternalInput):
     lng: float = Field(ge=-180, le=180)
     status: Literal["ok", "no_results", "error", "pending"]
     dataforseo_task_id: str | None = Field(default=None, min_length=1, max_length=128)
-    results: list[ExternalResultIn] = Field(default_factory=list)
+    results: list[ExternalResultIn] = Field(default_factory=list, max_length=20)
+    contract_version: Literal[2] | None = None
+    prospecting_results: list[ExternalResultIn] | None = Field(default=None, max_length=80)
     error: str | None = Field(default=None, max_length=1000)
     error_category: Literal[
         "authentication_error",
@@ -417,11 +419,25 @@ def receive_points(
     cells = [(point.row, point.col) for point in body.points]
     if len(cells) != len(set(cells)):
         raise HTTPException(status_code=422, detail="A point may appear only once per request")
+    from .commercial import prospecting_storage_approved
+    from .manual_standard import verify_standard_depth_callback
+
+    points = [_as_point_payload(point) for point in body.points]
+    for point, payload in zip(body.points, points):
+        if point.contract_version is None and point.prospecting_results is None:
+            continue
+        if (point.contract_version != 2 or point.prospecting_results is None
+                or point.status != "ok" or not point.dataforseo_task_id or client_id != "t2s-landing"
+                or (point.prospecting_results and len(point.results) != 20)):
+            raise HTTPException(422, "Invalid Standard prospecting contract")
+        verify_standard_depth_callback(scan_id, point.dataforseo_task_id, point.row, point.col)
+        if prospecting_storage_approved():
+            payload["prospecting_results"] = [_dump_model(result) for result in point.prospecting_results]
     try:
         saved = db.save_external_points(
             client_id,
             scan_id,
-            [_as_point_payload(point) for point in body.points],
+            points,
         )
     except (db.ExternalConflictError, db.ExternalScanNotFoundError) as error:
         _raise_external_error(error)

@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 import os
+from datetime import date
 from decimal import Decimal
 from io import StringIO
 from typing import Literal
@@ -12,10 +13,10 @@ from uuid import UUID, uuid5
 import psycopg
 from psycopg.types.json import Jsonb
 from fastapi import APIRouter, Header, HTTPException, Request
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, StrictBool, ValidationError
 
-from . import db
-from .commercial import landing_diagnostics_gate
+from . import db, prospecting
+from .commercial import landing_diagnostics_gate, prospecting_storage_approved
 from .commercial_api import _require_admin_session, _require_secure_admin_request
 from .grid import make_grid
 from .landing import _check_origin
@@ -41,6 +42,7 @@ class StandardBatch(BaseModel):
     modality: Literal["normal", "priority"] = "normal"
     companies: list[CompanyScans] = Field(default_factory=list, max_length=10)
     csv_text: str | None = Field(default=None, max_length=24000)
+    prospecting_depth: Literal[20, 100] = 20
     approved_total_usd: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=6)
 
 
@@ -106,7 +108,7 @@ def _rows(body: StandardBatch) -> list[tuple]:
     return rows
 
 
-def _quote(connection, modality: str, rows: list[tuple]) -> dict:
+def _quote(connection, modality: str, rows: list[tuple], depth: int = 20) -> dict:
     control = connection.execute("""
         SELECT enabled, manual_standard_enabled, estimated_task_cost_usd,
                estimated_priority_task_cost_usd, max_pending_tasks
@@ -133,11 +135,26 @@ def _quote(connection, modality: str, rows: list[tuple]) -> dict:
                                      AND tgname='geogrid_p0_manual_canary_guard' AND tgenabled <> 'D') AS active
         """).fetchone()["active"]
         enabled = enabled and active
+    if depth == 100:
+        tariff = None
+        if (enabled and _permanent_mode() and modality == "normal"
+                and os.environ.get("GEOGRID_STANDARD_DEPTH_100_ENABLED") == "true"
+                and prospecting_storage_approved() and all(row[2] == 3 for row in rows)):
+            tariff = connection.execute("""
+                SELECT unit_cost_usd FROM geogrid_standard_depth_tariffs
+                WHERE depth=100 AND enabled
+            """).fetchone()
+        enabled = bool(tariff and tariff["unit_cost_usd"] == price)
+        if not enabled:
+            price = None
     return {
         "max_pending_tasks": control["max_pending_tasks"] if control else None,
         "required_capacity": max(row[2] ** 2 for row in rows),
         "enabled": enabled,
         "modality": modality,
+        "prospecting_depth": depth,
+        **({"blocked_reason": "Standard 100 exige grade 3×3 Normal, retenção e tarifa aprovadas."}
+           if depth == 100 and not enabled else {}),
         "queries": total_points,
         "researches": len(rows),
         "unit_cost_usd": price,
@@ -145,8 +162,8 @@ def _quote(connection, modality: str, rows: list[tuple]) -> dict:
     }
 
 
-def _check_intake_budget(connection, operator: str, total: Decimal) -> None:
-    control = connection.execute("""
+def _intake_budget(connection, operator: str) -> dict | None:
+    return connection.execute("""
         WITH sys AS (
             SELECT daily_cap_usd, default_event_cap_usd FROM geogrid_budget
             WHERE scope_type='system' AND scope_key='default'
@@ -165,6 +182,10 @@ def _check_intake_budget(connection, operator: str, total: Decimal) -> None:
                     least(event.cap_amount_usd,sys.default_event_cap_usd)
                     - event.spent_amount_usd - event.reserved_amount_usd END
                    - pending.queued_cost AS event_free,
+               CASE WHEN day.scope_key IS NULL THEN sys.daily_cap_usd
+                    ELSE least(day.cap_amount_usd,sys.daily_cap_usd) END AS daily_cap,
+               CASE WHEN event.scope_key IS NOT NULL
+                    THEN least(event.cap_amount_usd,sys.default_event_cap_usd) END AS event_cap,
                (SELECT count(*) FROM geogrid_manual_standard_batches b
                 WHERE b.operator_id=%s AND EXISTS (
                     SELECT 1 FROM geogrid_requests r WHERE r.manual_batch_id=b.batch_id
@@ -177,6 +198,8 @@ def _check_intake_budget(connection, operator: str, total: Decimal) -> None:
              AND day.scope_key=to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD')
         LEFT JOIN geogrid_budget event ON event.scope_type='event' AND event.scope_key='manual-standard'
     """, (operator,)).fetchone()
+
+def _check_intake_budget(control: dict | None, total: Decimal) -> None:
     if not control or any(control[key] is None or total > control[key]
                           for key in ("daily_free", "event_free")):
         raise HTTPException(409, "Orçamento diário ou do evento insuficiente para a fila.")
@@ -224,10 +247,16 @@ def quote_batch(body: StandardBatch, request: Request):
     rows = _rows(body)
     try:
         with _connect() as connection:
-            quote = _quote(connection, body.modality, rows)
+            quote = _quote(connection, body.modality, rows, body.prospecting_depth)
             if _permanent_mode() and quote["enabled"]:
                 try:
-                    _check_intake_budget(connection, operator, quote["total_usd"])
+                    budget = _intake_budget(connection, operator)
+                    if budget:
+                        quote["available_budget"] = {
+                            key: str(budget[key]) if budget[key] is not None else None
+                            for key in ("daily_free", "event_free", "daily_cap", "event_cap")
+                        }
+                    _check_intake_budget(budget, quote["total_usd"])
                 except HTTPException as error:
                     quote.update(enabled=False, blocked_reason=error.detail)
             price = quote["unit_cost_usd"]
@@ -255,7 +284,8 @@ def enqueue_batch(body: StandardBatch, request: Request, idempotency_key: UUID =
     _check_main_scope(request, body)
     rows = _rows(body)
     fingerprint = hashlib.sha256(json.dumps(
-        [body.modality, [row[:4] for row in rows]], ensure_ascii=False,
+        [body.modality, [row[:4] for row in rows], *([100] if body.prospecting_depth == 100 else [])],
+        ensure_ascii=False,
     ).encode()).hexdigest()
     try:
         with _connect() as connection:
@@ -267,7 +297,7 @@ def enqueue_batch(body: StandardBatch, request: Request, idempotency_key: UUID =
                 if existing["operator_id"] != operator or existing["fingerprint"] != fingerprint:
                     raise HTTPException(409, "Chave de idempotência já utilizada.")
                 return {"batch_id": idempotency_key}
-            quote = _quote(connection, body.modality, rows)
+            quote = _quote(connection, body.modality, rows, body.prospecting_depth)
             if not quote["enabled"]:
                 raise HTTPException(503, "Standard manual indisponível.")
             if body.approved_total_usd != quote["total_usd"]:
@@ -279,7 +309,7 @@ def enqueue_batch(body: StandardBatch, request: Request, idempotency_key: UUID =
             if not event:
                 raise HTTPException(503, "Orçamento do evento Standard manual indisponível.")
             if _permanent_mode():
-                _check_intake_budget(connection, operator, quote["total_usd"])
+                _check_intake_budget(_intake_budget(connection, operator), quote["total_usd"])
                 approval = {
                     "operator": operator, "batch_id": str(idempotency_key),
                     "total_usd": str(quote["total_usd"]),
@@ -305,20 +335,90 @@ def enqueue_batch(body: StandardBatch, request: Request, idempotency_key: UUID =
                 """, (idempotency_key, operator, fingerprint))
             for index, (business_id, keyword, size, spacing, name) in enumerate(rows):
                 request_id = uuid5(idempotency_key, str(index))
-                connection.execute("""
+                depth_column = ", standard_depth" if body.prospecting_depth == 100 else ""
+                depth_value = ", 100" if body.prospecting_depth == 100 else ""
+                connection.execute(f"""
                     INSERT INTO geogrid_requests (
                         request_id, idempotency_key, payload_fingerprint, campaign_id,
                         contact_name, company_name, email, whatsapp, city, state,
                         google_maps_url, keyword, consent_at, total_points,
                         manual_business_id, manual_batch_id, grid_size, spacing_km,
-                        standard_priority, manual_unit_cost_ceiling_usd
-                    ) VALUES (%s,%s,%s,%s,'',%s,'','','','','',%s,now(),%s,%s,%s,%s,%s,%s,%s)
+                        standard_priority, manual_unit_cost_ceiling_usd{depth_column}
+                    ) VALUES (%s,%s,%s,%s,'',%s,'','','','','',%s,now(),%s,%s,%s,%s,%s,%s,%s{depth_value})
                 """, (request_id, f"manual-standard:{request_id}", fingerprint, _EVENT, name,
                       keyword, size * size, business_id, idempotency_key, size, spacing,
                       2 if body.modality == "priority" else 1, quote["unit_cost_usd"]))
     except (LiveFinanceError, psycopg.Error) as error:
         raise HTTPException(503, "Fila financeira indisponível.") from error
     return {"batch_id": idempotency_key}
+
+
+class StandardRecovery(BaseModel):
+    request_ids: list[UUID] = Field(default_factory=list, max_length=100)
+    business_id: int | None = Field(default=None, gt=0)
+    keyword: str | None = Field(default=None, max_length=200)
+    modality: Literal["normal", "priority"] | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    after_id: UUID | None = None
+    through_id: UUID | None = None
+    limit: int = Field(default=10, ge=1, le=25)
+    dry_run: StrictBool = True
+
+
+@router.post("/recover")
+def recover_standard_history(body: StandardRecovery, request: Request):
+    operator = _operator(request)
+    if not prospecting_storage_approved():
+        raise HTTPException(403, "Uso dos dados de prospecção não autorizado.")
+    if not body.dry_run and body.through_id is None:
+        raise HTTPException(422, "Faça uma prévia antes de importar.")
+    if body.start_date and body.end_date and body.start_date >= body.end_date:
+        raise HTTPException(422, "A data final exclusiva deve ser posterior à inicial.")
+    through = body.through_id
+    try:
+        with _connect() as connection:
+            if through is None:
+                latest = connection.execute("""
+                    SELECT r.request_id FROM geogrid_requests r
+                    JOIN geogrid_manual_standard_batches b ON b.batch_id=r.manual_batch_id
+                    WHERE b.operator_id=%s AND r.scan_id IS NOT NULL AND r.status='done'
+                    ORDER BY r.request_id DESC LIMIT 1
+                """, (operator,)).fetchone()
+                through = latest["request_id"] if latest else None
+            rows = connection.execute("""
+                SELECT r.request_id, r.scan_id FROM geogrid_requests r
+                JOIN geogrid_manual_standard_batches b ON b.batch_id = r.manual_batch_id
+                WHERE b.operator_id = %(operator)s AND r.scan_id IS NOT NULL AND r.status = 'done'
+                  AND (%(ids)s::uuid[] = '{}' OR r.request_id = ANY(%(ids)s::uuid[]))
+                  AND (%(business)s::integer IS NULL OR r.manual_business_id = %(business)s)
+                  AND (%(keyword)s::text IS NULL OR lower(r.keyword) = lower(%(keyword)s))
+                  AND (%(priority)s::integer IS NULL OR r.standard_priority = %(priority)s)
+                  AND (%(start)s::date IS NULL OR (r.finished_at AT TIME ZONE 'UTC')::date >= %(start)s)
+                  AND (%(end)s::date IS NULL OR (r.finished_at AT TIME ZONE 'UTC')::date < %(end)s)
+                  AND (%(after)s::uuid IS NULL OR r.request_id > %(after)s)
+                  AND (%(through)s::uuid IS NULL OR r.request_id <= %(through)s)
+                ORDER BY r.request_id LIMIT %(limit)s
+            """, {"operator": operator, "ids": body.request_ids, "business": body.business_id,
+                  "keyword": body.keyword, "priority": {"normal": 1, "priority": 2}.get(body.modality),
+                  "start": body.start_date, "end": body.end_date, "after": body.after_id,
+                  "through": through, "limit": body.limit + 1}).fetchall()
+    except (LiveFinanceError, psycopg.Error) as error:
+        raise HTTPException(503, "Fila financeira indisponível.") from error
+    items = []
+    page = rows[:body.limit]
+    for row in page:
+        try:
+            scan = db.get_external_scan("t2s-landing", row["scan_id"])
+        except db.ExternalScanNotFoundError:
+            items.append({"request_id": row["request_id"], "reason": "scan_not_found"})
+            continue
+        items.append({
+            "request_id": row["request_id"],
+            **prospecting.capture_completed_scan(scan["id"], dry_run=body.dry_run, operator_scope=operator),
+        })
+    return {"items": items, "through_id": through, "dry_run": body.dry_run,
+            "next_after_id": page[-1]["request_id"] if len(rows) > body.limit else None}
 
 
 @router.get("/{batch_id}")
@@ -415,3 +515,18 @@ def read_worker_claim(request_id: UUID, claim_token: UUID) -> dict | None:
             WHERE request_id = %s AND claim_token = %s AND claim_expires_at > now()
               AND status = 'claimed' AND manual_batch_id IS NOT NULL
         """, (request_id, claim_token)).fetchone()
+
+
+def verify_standard_depth_callback(scan_id: str, task_id: str, row: int, col: int) -> None:
+    try:
+        with _connect() as connection:
+            match = connection.execute("""
+                SELECT 1 FROM geogrid_requests r JOIN geogrid_tasks t USING(request_id)
+                WHERE r.scan_id = %s AND t.task_id = %s AND t.row_index = %s AND t.col_index = %s
+                  AND r.standard_depth = 100 AND r.standard_depth_v2_authorized
+                  AND r.task_post_authorization_count = 1
+            """, (scan_id, task_id, row, col)).fetchone()
+    except (LiveFinanceError, psycopg.Error) as error:
+        raise HTTPException(503, "Fila financeira indisponível.") from error
+    if not match:
+        raise HTTPException(403, "Standard prospecting result is not authorized")

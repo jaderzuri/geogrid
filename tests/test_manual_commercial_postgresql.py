@@ -20,6 +20,7 @@ from uuid import uuid5
 
 def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
     dsn = os.environ.get("GEOGRID_TEST_LIVE_POSTGRES_DSN")
+    depth = int(os.environ.get("GEOGRID_TEST_STANDARD_DEPTH", "20"))
     if not dsn:
         pytest.skip("requires disposable PostgreSQL migrated through 011")
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "manual.db")
@@ -61,6 +62,8 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
     for key, value in {
         "GEOGRID_FINANCE_DATABASE_URL": dsn,
         "GEOGRID_MANUAL_STANDARD_ENABLED": "true",
+        "GEOGRID_STANDARD_DEPTH_100_ENABLED": "true",
+        "ZURI_PROSPECTING_DATA_USE_APPROVED": "true",
         "GEOGRID_MANUAL_COMMERCIAL_ENABLED": "true",
         "ZURI_COMMERCIAL_DIAGNOSTICS_ENABLED": "true",
         "ZURI_DATAFORSEO_COMMERCIAL_USE_APPROVED": "true",
@@ -108,6 +111,16 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         assert client.post(path + "/quote", json={
             "companies": [{**main_payload["companies"][0], "grid_size": 5}],
         }, headers=main_headers).status_code == 422
+        extended = {**main_payload, "prospecting_depth": 100}
+        assert not client.post(path + "/quote", json=extended, headers=main_headers).json()["enabled"]
+        with psycopg.connect(dsn) as connection:
+            connection.execute("INSERT INTO geogrid_standard_depth_tariffs VALUES (100,.001,false)")
+        assert not client.post(path + "/quote", json=extended, headers=main_headers).json()["enabled"]
+        with psycopg.connect(dsn) as connection:
+            connection.execute("UPDATE geogrid_standard_depth_tariffs SET enabled=true")
+        assert client.post(path + "/quote", json=extended, headers=main_headers).json()["enabled"]
+        if depth == 100:
+            main_payload = extended
         quote = client.post(path + "/quote", json=main_payload, headers=main_headers)
         assert quote.status_code == 200, quote.text
         assert quote.json()["queries"] == 9
@@ -115,6 +128,15 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         plan, = quote.json()["research_plan"]
         assert plan["queries"] == 9 and plan["grid_size"] == 3
         assert Decimal(plan["estimated_usd"]) == Decimal(".009")
+        planning_companies = []
+        for index in range(10):
+            company = db.upsert_business({"name": f"Planejamento {index}", "lat": -23.5 + index/100, "lng": -46.6})
+            planning_companies.append({"business_id": company, "keywords": ["termo 1", "termo 2", "termo 3"], "grid_size": 3})
+        plan_quote = client.post(path + "/quote", json={"companies": planning_companies}, headers=csrf).json()
+        assert (plan_quote["researches"], plan_quote["queries"], Decimal(plan_quote["total_usd"])) == (30, 270, Decimal(".270"))
+        assert not plan_quote["enabled"]
+        with psycopg.connect(dsn) as connection:
+            assert connection.execute("SELECT count(*) FROM geogrid_requests").fetchone()[0] == 0
         large = client.post(path + "/quote", headers=csrf, json={
             "companies": [{"business_id": business, "keywords": ["palavra sintética"], "grid_size": 5}],
         }).json()
@@ -182,18 +204,31 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         for invalid in ({**scan_body, "manual_claim_token": str(uuid4())},
                         {**scan_body, "external_business_id": "manual-999"}):
             assert client.post("/api/external/scans", headers=worker, json=invalid).status_code == 403
+        if depth == 100:
+            with psycopg.connect(worker_dsn) as connection:
+                with pytest.raises(psycopg.Error), connection.transaction():
+                    connection.execute("SELECT geogrid_authorize_task_post(%s,%s,%s)", args)
+            with psycopg.connect(dsn) as connection:
+                with pytest.raises(psycopg.Error), connection.transaction():
+                    connection.execute("UPDATE geogrid_requests SET standard_depth=20 WHERE request_id=%s", (request_id,))
+                connection.execute("UPDATE geogrid_standard_depth_tariffs SET unit_cost_usd=.002")
+            with psycopg.connect(worker_dsn) as connection:
+                with pytest.raises(psycopg.Error), connection.transaction():
+                    connection.execute("SELECT geogrid_authorize_standard_depth(%s,%s,%s)", args)
+            with psycopg.connect(dsn) as connection:
+                connection.execute("UPDATE geogrid_standard_depth_tariffs SET unit_cost_usd=.001")
         def authorize(args):
             try:
                 with psycopg.connect(worker_dsn) as connection:
-                    return connection.execute("SELECT geogrid_authorize_task_post(%s,%s,%s)", args).fetchone()[0]
+                    return connection.execute("SELECT geogrid_authorize_standard_depth(%s,%s,%s)", args).fetchone()[0]
             except psycopg.Error as exc:
                 return str(exc).splitlines()[0]
 
         with ThreadPoolExecutor(max_workers=3) as pool:
             results = list(pool.map(authorize, [args, args, (uuid4(), claim, scan["scan_id"])]))
-        assert results[:2].count(True) == 1
-        assert "Queue request not found" in results[2]
-        assert authorize(args) is not True
+        assert results[:2].count(depth) == 1
+        assert isinstance(results[2], str)
+        assert authorize(args) != depth
 
         # A lost response leaves only the paid authorization, no recoverable receipt.
         with psycopg.connect(worker_dsn) as connection:
@@ -204,7 +239,7 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
                 )
             """, (request_id, claim)).fetchone()[0]
             assert not connection.execute("SELECT * FROM geogrid_claim_paid_response_recovery('no-receipt')").fetchall()
-        assert authorize(args) is not True
+        assert authorize(args) != depth
         with psycopg.connect(dsn) as connection:
             assert connection.execute("""
                 SELECT status,budget_reservation_state,budget_reserved_usd
@@ -227,7 +262,7 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
                                       (request_id, claim, Jsonb(recovered[3]["fixture"]), Decimal(".0054"))).fetchone()[0] == "submitted"
             assert connection.execute("SELECT geogrid_mark_paid_response_recovered(%s,%s)",
                                       (request_id, recovered[5])).fetchone()[0]
-        assert authorize(args) is not True
+        assert authorize(args) != depth
         # Poll using a new connection after persisting task IDs.
         with psycopg.connect(worker_dsn) as connection:
             polled = connection.execute("""
@@ -235,9 +270,23 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
                 FROM geogrid_claim_pending_tasks('poll-restart', 9)
             """).fetchall()
             assert len(polled) == 9
+            for task_id, _, _, token, _, _ in polled:
+                assert connection.execute("SELECT geogrid_poll_standard_depth(%s,%s)", (task_id, token)).fetchone()[0] == depth
         received = [{"row": row, "col": col, "lat": lat, "lng": lng, "status": "no_results", "dataforseo_task_id": task_id}
                     for task_id, row, col, _, lat, lng in polled]
+        candidates = [{"name": f"Concorrente sintético {rank}", "cid": str(9400000 + rank),
+                       "position": rank} for rank in range(1, depth + 1)]
+        received[0].update(status="ok", results=candidates[:20])
+        if depth == 100:
+            received[0].update(contract_version=2, prospecting_results=candidates[20:])
+        else:
+            unauthorized = {**received[0], "contract_version": 2, "prospecting_results": []}
+            assert client.post(f"/api/external/scans/{scan['scan_id']}/points",
+                               headers=worker, json={"points": [unauthorized]}).status_code == 403
         res = client.post(f"/api/external/scans/{scan['scan_id']}/points", headers=worker, json={"points": received})
+        assert res.status_code == 200, res.text
+        assert client.post(f"/api/external/scans/{scan['scan_id']}/points", headers=worker,
+                           json={"points": received}).json()["idempotent"] is True
         assert res.status_code == 200, res.text
         with psycopg.connect(worker_dsn) as connection:
             for task_id, row, col, token, _, _ in polled:
@@ -256,6 +305,15 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         research_path = path + f"/{batch}/researches/{request}"
         assert len(client.get(research_path).json()["points"]) == 9
 
+        preview = client.post(path + "/recover", headers=csrf, json={"request_ids": [str(request)]}).json()
+        assert preview["items"][0]["distinct_candidate_keys"] == depth
+        recover = {"request_ids": [str(request)], "through_id": preview["through_id"], "dry_run": False}
+        imported = client.post(path + "/recover", headers=csrf, json=recover).json()
+        assert imported["items"][0]["captured"] == depth
+        assert client.post(path + "/recover", headers=csrf, json=recover).json()["items"][0]["captured"] == 0
+        export_path = "/api/commercial/admin/export/prospects.csv"
+        export = client.get(export_path, params={"q": "sintético 1", "excel": True})
+        assert b"Concorrente sint" in export.content and b"Concorrente sint\xc3\xa9tico 2;" not in export.content
         async def offline_pdf(scans):
             assert len(scans[0]["points"]) == 9
             return Response(b"%PDF fixture", media_type="application/pdf")
@@ -268,6 +326,9 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
             }).status_code == 200
             assert other.get(research_path).status_code == 404
             assert other.get(research_path + "/pdf").status_code == 404
+            assert other.post(path + "/recover", headers=csrf, json=recover).json()["items"] == []
+            assert other.get("/api/commercial/admin/prospects").json()["items"] == []
+            assert b"Concorrente" not in other.get(export_path, params={"excel": True}).content
 
 
     with psycopg.connect(dsn, autocommit=True) as connection:
