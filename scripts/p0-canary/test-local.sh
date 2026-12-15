@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -e
-cid=$(docker run --pull never -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=p0_local_fixture postgres:16-alpine)
+cid=
+for attempt in 1 2 3; do
+  if cid=$(docker run --rm --pull never -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=p0_local_fixture postgres:16-alpine); then
+    break
+  fi
+  cid=
+done
+[[ -n "$cid" ]]
 trap 'docker rm -fv "$cid" >/dev/null' EXIT
 for i in $(seq 1 30); do if docker exec "$cid" pg_isready -h 127.0.0.1 -U postgres -q; then break; fi; sleep 1; done
 docker exec "$cid" createdb -U postgres geogrid_queue
