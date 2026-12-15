@@ -1,7 +1,7 @@
 # Smart Grid by ZURI — versão candidata V2
 
 - Branch `release/gtm-standard100-leads-v2`, PR #20, empilhado sobre o PR #19.
-- SHA exato do código candidato `4c78f757a564379872fa29682422868f37c214f0`. O commit seguinte publica este runbook. Use o SHA final aprovado no PR para vincular o CI ao digest publicado. Confira com `git rev-parse HEAD`.
+- SHA exato do código candidato `98aa526768078047edbc58f3e6d518be319ef6d5`. O commit seguinte publica este runbook. Use o SHA final aprovado no PR para vincular o CI ao digest publicado. Confira com `git rev-parse HEAD`.
 - Dependências operacionais: PostgreSQL 16 com o schema anterior e as guardas financeiras existentes, FastAPI/Chromium, SQLite persistente e n8n compatível. Os ensaios n8n usam a imagem 1.123.21. Confirme a versão instalada e valide a importação antes de trocar os workflows.
 - Dimensione memória para FastAPI, uma renderização Chromium e o pico do n8n, mantendo capacidade para produção. Reserve disco para camadas que ainda não existem, dump e restauração simultâneos, snapshot SQLite, logs e imagem anterior. Compare o pico do ensaio e os tamanhos efetivos com a folga no host. Os números históricos de memória e disco da VPS não medem o consumo da implantação V2. Mantenha uma réplica e um worker FastAPI para a topologia validada.
 
@@ -13,7 +13,7 @@ Disponibilize em Docker as imagens `postgres:16-alpine`, `python:3.12-slim` e `n
 bash scripts/gtm-hml/run.sh
 ```
 
-O comando usa um socket Docker local e rejeita variáveis financeiras e de SQLite preexistentes. O PostgreSQL do backup não tem rede. O PostgreSQL dos testes FastAPI usa uma porta efêmera de loopback. O n8n opera em uma rede interna com URLs remapeadas para simuladores. Os testes FastAPI usam a aplicação real com SQLite temporário e PostgreSQL separado dos cenários n8n. Nesta suíte, os callbacks n8n são validados pelo simulador. A ligação n8n–FastAPI no mesmo ambiente e a troca física dos digests ficam no ensaio externo.
+O comando usa um socket Docker local e rejeita variáveis financeiras e de SQLite preexistentes. O PostgreSQL do backup não tem rede. O PostgreSQL dos testes FastAPI usa uma porta efêmera de loopback. O n8n opera em uma rede interna. Nos cenários 20 e 100, o DataForSEO é simulado e os callbacks chegam ao FastAPI real, com SQLite temporário no contêiner. Use uma instalação Linux de Python 3.12 com dependências compatíveis com a imagem, pois o ensaio copia os pacotes para o contêiner descartável. Nos cenários de recibo perdido e recuperação pelo journal, as respostas HTTP são simuladas. A troca física dos digests depende do ambiente EasyPanel autorizado.
 
 ## Inspeção no Swarm — somente leitura
 
@@ -75,5 +75,16 @@ sudo docker exec "$HML_APP_CONTAINER" python -m app.prospect_audit --operator "$
 ```
 
 Esse comando conta as empresas já persistidas e suas observações autorizadas. Para pesquisas disponíveis para recuperação, pagine as prévias Live e Standard conforme o [runbook de recuperação](GTM-PROSPECTING-HISTORICAL-RECOVERY.md). Uma prévia conta chaves potencialmente recuperáveis em uma pesquisa. Seus totais não devem ser somados como empresas novas sem conciliar aliases, duplicidades entre pesquisas e registros existentes. Pesquisas incompletas, pontos sem resultados armazenados, registros Standard sem identidade forte, Standard sem lote de propriedade demonstrável e posições acima da profundidade efetivamente coletada podem ficar fora da recuperação.
+
+Para fechar a autorização de 100 durante uma janela de rollback aprovada, desative primeiro a admissão no aplicativo e execute no PostgreSQL HML identificado:
+
+```bash
+sudo docker exec -i "$HML_PG_CONTAINER" psql -X -U "$HML_DB_ADMIN" -d "$HML_DB" -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SELECT pg_advisory_xact_lock(1847219, 1);
+UPDATE public.geogrid_standard_depth_tariffs SET enabled=false WHERE depth=100;
+COMMIT;
+SQL
+```
 
 O [rollback V2](GTM-ROLLBACK.md) usa a proteção ASGI ensaiada. Para o digest anterior com dados segregados, monte o módulo somente leitura e adapte o comando do serviço verificado para `python -m uvicorn rollback_guard:app --host 0.0.0.0 --port 8000`, mantendo porta e diretório reais da imagem. Valide o 503 de toda a administração comercial antes de expor a réplica. O [smoke Liberty real](GTM-PDF-RENDERING-FIX.md) deve rodar no ambiente externo autorizado.
