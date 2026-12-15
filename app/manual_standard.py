@@ -46,11 +46,22 @@ class StandardBatch(BaseModel):
 
 def _operator(request: Request) -> str:
     _check_origin(request)
+    _require_secure_admin_request(request)
+    operator = _require_admin_session(request)
+    if request.headers.get("x-geogrid-main") == "1" and not _permanent_mode():
+        raise HTTPException(503, "Pesquisa Comercial 3×3 indisponível no momento.")
     if (_permanent_mode() and request.method == "POST"
             and request.headers.get("x-geogrid-manual") != "1"):
         raise HTTPException(403, "Confirmação de origem da operação ausente.")
-    _require_secure_admin_request(request)
-    return _require_admin_session(request)
+    return operator
+
+
+def _check_main_scope(request: Request, body: StandardBatch) -> None:
+    if request.headers.get("x-geogrid-main") != "1":
+        return
+    if (body.modality != "normal" or body.csv_text is not None
+            or len(body.companies) != 1 or body.companies[0].grid_size != 3):
+        raise HTTPException(422, "Selecione Standard Normal e grade 3×3 para uma empresa.")
 
 
 def _rows(body: StandardBatch) -> list[tuple]:
@@ -209,6 +220,7 @@ def batch_history(request: Request):
 @router.post("/quote")
 def quote_batch(body: StandardBatch, request: Request):
     operator = _operator(request)
+    _check_main_scope(request, body)
     rows = _rows(body)
     try:
         with _connect() as connection:
@@ -227,6 +239,7 @@ def quote_batch(body: StandardBatch, request: Request):
 @router.post("", status_code=202)
 def enqueue_batch(body: StandardBatch, request: Request, idempotency_key: UUID = Header()):
     operator = _operator(request)
+    _check_main_scope(request, body)
     rows = _rows(body)
     fingerprint = hashlib.sha256(json.dumps(
         [body.modality, [row[:4] for row in rows]], ensure_ascii=False,

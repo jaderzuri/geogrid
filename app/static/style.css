@@ -245,3 +245,31 @@ tr.sel td { background: #fef3c7; }
     #metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 }
+
+#commercial-research-open {
+  background: #173b33;
+  border-color: #173b33;
+  color: white;
+  font-weight: 700;
+}
+
+#commercial-research-dialog {
+  width: min(760px, calc(100% - 1rem));
+  max-width: none;
+  height: min(850px, calc(100dvh - 1rem));
+  max-height: none;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f5f7f6;
+  box-shadow: var(--shadow);
+}
+
+#commercial-research-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+#commercial-research-dialog::backdrop { background: rgb(20 30 35 / 55%); }
+.commercial-dialog-actions { display: flex; justify-content: flex-end; padding: .65rem; }
+#commercial-research-frame { width: 100%; flex: 1; min-height: 0; border: 0; }
