@@ -26,6 +26,11 @@ for suite in test_live_finance_postgresql test_manual_standard_postgresql test_p
   bash scripts/p0-canary/test-local.sh "tests/$suite.py"
 done
 GEOGRID_TEST_STANDARD_DEPTH=100 bash scripts/p0-canary/test-local.sh tests/test_manual_commercial_postgresql.py
-for scenario in normal extended lost journal; do
-  bash scripts/p0-canary/n8n/run.sh "$scenario" workflows/n8n/02-processador-standard.json workflows/n8n/03-recuperacao-resultados.json
+for scenario in normal extended; do
+  GEOGRID_TEST_REAL_FASTAPI=1 bash scripts/p0-canary/n8n/run.sh "$scenario" \
+    workflows/n8n/02-processador-standard.json workflows/n8n/03-recuperacao-resultados.json
+done
+for scenario in lost journal; do
+  GEOGRID_TEST_REAL_FASTAPI=0 bash scripts/p0-canary/n8n/run.sh "$scenario" \
+    workflows/n8n/02-processador-standard.json workflows/n8n/03-recuperacao-resultados.json
 done

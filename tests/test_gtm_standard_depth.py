@@ -20,7 +20,9 @@ def test_top20_is_invariant_when_the_target_is_at_position_46(tmp_path, monkeypa
             update = {key: point[key] for key in ("row", "col", "lat", "lng")}
             update.update(task_id=f"task-{depth}-{index}", status="ok", results=candidates[:20])
             if depth == 100:
-                update["prospecting_results"] = candidates[20:]
+                extras = [dict(item) for item in candidates[20:]]
+                extras[0]["place_id"] = "place-conflict-a" if index == 0 else "place-conflict-b"
+                update["prospecting_results"] = extras
             updates.append(update)
         db.save_external_points("t2s-landing", scan["external_id"], updates)
         finished = db.complete_external_scan("t2s-landing", scan["external_id"], allow_partial=False,
@@ -32,7 +34,10 @@ def test_top20_is_invariant_when_the_target_is_at_position_46(tmp_path, monkeypa
     assert [p["rank"] for p in a["points"]] == [p["rank"] for p in b["points"]] == [None] * 9
     assert server_reports._report_html([a]) == server_reports._report_html([b])
     preview = prospecting.capture_completed_scan(b["id"], operator_scope="operator.test", dry_run=True)
-    assert preview["distinct_candidate_keys"] == 99
-    assert prospecting.capture_completed_scan(b["id"], operator_scope="operator.test")["unique_candidates"] == 99
+    assert preview["distinct_candidate_keys"] == 98
+    assert preview["identity_conflicts"] == 1
+    capture = prospecting.capture_completed_scan(b["id"], operator_scope="operator.test")
+    assert (capture["unique_candidates"], capture["identity_conflicts"], capture["captured"]) == (98, 1, 882)
+    assert prospecting.capture_completed_scan(b["id"], operator_scope="operator.test")["captured"] == 0
     assert summarize("operator.test")["scans"][0]["max_observed_depth"] == 100
     assert summarize("operator.other")["totals"]["companies"] == 0

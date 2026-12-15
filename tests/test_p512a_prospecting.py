@@ -56,7 +56,7 @@ def test_live_capture_reprocess_dedup_top20_and_permissions(tmp_path, monkeypatc
         preview = client.post(path, params={"dry_run": True}).json()
         assert preview == {
             "dry_run": True, "captured": 0, "raw_candidates": 9,
-            "distinct_candidate_keys": 2, "with_phone": 2,
+            "distinct_candidate_keys": 2, "with_phone": 2, "identity_conflicts": 0,
         }
         assert prospecting.exportable_prospects() == []
         batch_path = "/api/commercial/admin/prospects/reprocess-page"

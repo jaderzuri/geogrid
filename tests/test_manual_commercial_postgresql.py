@@ -361,6 +361,13 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
             }).content
 
 
+    with psycopg.connect(dsn) as connection:
+        connection.execute("SELECT pg_advisory_xact_lock(1847219, 1)")
+        connection.execute("UPDATE public.geogrid_standard_depth_tariffs SET enabled=false WHERE depth=100")
+        journal = connection.execute("""
+            SELECT to_jsonb(j) FROM geogrid_paid_response_journal j WHERE request_id=%s
+        """, (request,)).fetchall()
+        assert len(journal) == 1
     with psycopg.connect(dsn, autocommit=True) as connection:
         for path in ("scripts/p0-canary/disable.sql", "scripts/manual-commercial/rollback.sql"):
             connection.execute(Path(path).read_text().split("\n", 1)[1])
@@ -374,4 +381,12 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
             WHERE scope_type='event' AND scope_key='manual-standard'
         """).fetchone() == (Decimal(".0054"), Decimal("0"))
 
+        assert connection.execute("""
+            SELECT to_jsonb(j) FROM geogrid_paid_response_journal j WHERE request_id=%s
+        """, (request,)).fetchall() == journal
+        assert connection.execute("""
+            SELECT standard_depth FROM geogrid_requests WHERE request_id=%s
+        """, (request,)).fetchone() == (depth,)
+    with db.connect() as connection:
+        assert connection.execute("SELECT count(*) FROM commercial_prospect_observations").fetchone()[0] == depth
     assert db.get_scan(historical) == historical_snapshot

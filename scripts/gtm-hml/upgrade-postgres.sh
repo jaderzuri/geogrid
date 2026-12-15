@@ -44,8 +44,8 @@ compare_budget() {
 }
 compare_budget
 echo 'PASS PostgreSQL backup restored in separate instance; balances match'
+git show 75adaeb9f24729463790c8b07d25bec27098f86e:scripts/p0-canary/install-worker.sql | sql "$restored_pg" -q
 sql "$restored_pg" -q < migrations/postgresql/015-standard-prospecting-depth.sql
-sql "$restored_pg" -q < scripts/p0-canary/install-worker.sql
 sql "$restored_pg" -q <<'SQL'
 DO $$
 BEGIN

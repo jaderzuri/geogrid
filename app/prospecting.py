@@ -140,6 +140,8 @@ def capture_completed_scan(
         observed_at = scan.get("finished") or db.now()
         grouped: dict[str, dict] = {}
         raw_count = 0
+        place_ids_by_cid: dict[str, set[str]] = {}
+        cids_by_place_id: dict[str, set[str]] = {}
         extras = {}
         if provider == "dataforseo_live":
             extras = {
@@ -191,6 +193,11 @@ def capture_completed_scan(
                     identity_hash = hashlib.sha256(
                         json.dumps([operator_scope, identity_hash]).encode()
                     ).hexdigest()
+                cid = str(result.get("cid") or "").strip() or None
+                place_id = str(result.get("place_id") or "").strip() or None
+                if cid and place_id and (operator_scope or provider == "dataforseo_live"):
+                    place_ids_by_cid.setdefault(cid, set()).add(place_id)
+                    cids_by_place_id.setdefault(place_id, set()).add(cid)
                 raw_count += 1
                 existing = by_identity.get(identity_hash)
                 if existing and existing["result_rank"] <= result_rank:
@@ -211,8 +218,8 @@ def capture_completed_scan(
                         and result.get("url").strip()
                         else None
                     ),
-                    "cid": str(result.get("cid") or "").strip() or None,
-                    "place_id": str(result.get("place_id") or "").strip() or None,
+                    "cid": cid,
+                    "place_id": place_id,
                     "address": result.get("address"),
                     "category": result.get("category"),
                     "lat": result.get("lat") if store_coordinates else None,
@@ -271,6 +278,20 @@ def capture_completed_scan(
                             if candidate[key] is not None:
                                 current[key] = candidate[key]
 
+        conflicting_cids = {cid for cid, aliases in place_ids_by_cid.items() if len(aliases) > 1}
+        conflicting_place_ids = {
+            place_id for place_id, aliases in cids_by_place_id.items() if len(aliases) > 1
+        }
+        for cid in conflicting_cids:
+            conflicting_place_ids.update(place_ids_by_cid[cid])
+        for place_id in conflicting_place_ids:
+            conflicting_cids.update(cids_by_place_id[place_id])
+        conflicts = 0
+        for identity_hash, candidate in list(grouped.items()):
+            if candidate["cid"] in conflicting_cids or candidate["place_id"] in conflicting_place_ids:
+                del grouped[identity_hash]
+                conflicts += 1
+
         if dry_run:
             return {
                 "dry_run": True,
@@ -278,12 +299,12 @@ def capture_completed_scan(
                 "raw_candidates": raw_count,
                 "distinct_candidate_keys": len(grouped),
                 "with_phone": sum(bool(candidate["phone"]) for candidate in grouped.values()),
+                "identity_conflicts": conflicts,
             }
 
         captured = 0
         new_candidates = 0
         previously_known = 0
-        conflicts = 0
         seen_ids = set()
         for candidate in grouped.values():
             existing = connection.execute(
