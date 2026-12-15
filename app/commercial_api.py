@@ -11,6 +11,7 @@ import re
 import sqlite3
 import time
 import uuid
+from datetime import date
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, urlparse
@@ -612,6 +613,7 @@ def commercial_admin_prospects(
     keyword: str | None = Query(default=None, max_length=255),
     contact: Literal["phone", "mobile", "landline", "website", "none"] | None = None,
     limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=100_000),
 ):
     operator_id = _require_admin_session(request)
     summary: dict = {}
@@ -622,7 +624,7 @@ def commercial_admin_prospects(
             qualification=qualification,
             provider=provider,
             export_eligible=export_eligible,
-            limit=limit, category=category, scan_id=scan_id, keyword=keyword,
+            limit=limit, offset=offset, category=category, scan_id=scan_id, keyword=keyword,
             contact=contact, summary=summary,
         ),
         "summary": summary,
@@ -649,8 +651,38 @@ def commercial_update_live_depth(body: LiveDepthIn, request: Request):
     return prospecting.set_live_depth(body.depth, operator)
 
 
+class HistoricalProspectsIn(CommerceInput):
+    scan_ids: list[int] = Field(default_factory=list, max_length=100)
+    business_id: int | None = Field(default=None, ge=1)
+    start_date: date | None = None
+    end_date: date | None = None
+    after_id: int = Field(default=0, ge=0)
+    through_id: int | None = Field(default=None, ge=0)
+    limit: int = Field(default=10, ge=1, le=25)
+    dry_run: StrictBool = True
+
+
+@router.post("/api/commercial/admin/prospects/reprocess-page")
+def commercial_reprocess_prospect_page(body: HistoricalProspectsIn, request: Request):
+    _check_origin(request)
+    _require_secure_admin_request(request)
+    _require_admin_session(request)
+    if not prospecting_storage_approved():
+        raise HTTPException(403, "Uso dos dados de prospecção não autorizado.")
+    if body.start_date and body.end_date and body.start_date >= body.end_date:
+        raise HTTPException(422, "A data final exclusiva deve ser posterior à inicial.")
+    if not body.dry_run and body.through_id is None:
+        raise HTTPException(422, "Execute a prévia e informe seu limite superior antes de importar.")
+    return prospecting.historical_live_page(
+        scan_ids=body.scan_ids, business_id=body.business_id,
+        start=body.start_date.isoformat() if body.start_date else None,
+        end=body.end_date.isoformat() if body.end_date else None,
+        after_id=body.after_id, through_id=body.through_id, limit=body.limit, dry_run=body.dry_run,
+    )
+
+
 @router.post("/api/commercial/admin/prospects/reprocess/{scan_id}")
-def commercial_reprocess_prospects(scan_id: int, request: Request):
+def commercial_reprocess_prospects(scan_id: int, request: Request, dry_run: bool = False):
     _check_origin(request)
     _require_secure_admin_request(request)
     _require_admin_session(request)
@@ -661,7 +693,7 @@ def commercial_reprocess_prospects(scan_id: int, request: Request):
         raise HTTPException(409, "A pesquisa Live deve estar concluída.")
     if not prospecting_storage_approved():
         raise HTTPException(403, "Uso dos dados de prospecção não autorizado.")
-    return prospecting.capture_completed_scan(scan_id)
+    return prospecting.capture_completed_scan(scan_id, dry_run=dry_run)
 
 
 def _csv_cell(value: object) -> str:
@@ -675,9 +707,9 @@ def _csv_cell(value: object) -> str:
     return text
 
 
-def _csv_response(items: list[dict], columns: tuple[str, ...], filename: str) -> Response:
+def _csv_response(items: list[dict], columns: tuple[str, ...], filename: str, *, delimiter: str = ",") -> Response:
     output = io.StringIO(newline="")
-    writer = csv.writer(output, lineterminator="\r\n")
+    writer = csv.writer(output, delimiter=delimiter, lineterminator="\r\n")
     writer.writerow(columns)
     for item in items:
         writer.writerow(_csv_cell(item.get(column)) for column in columns)
@@ -696,8 +728,10 @@ def _csv_response(items: list[dict], columns: tuple[str, ...], filename: str) ->
 def commercial_admin_export(
     record_type: Literal["leads", "prospects"],
     request: Request,
+    excel: bool = False,
 ):
     _require_admin_session(request)
+    delimiter = ";" if excel else ","
     if record_type == "leads":
         return _csv_response(
             prospecting.exportable_leads(),
@@ -713,6 +747,7 @@ def commercial_admin_export(
                 "marketing_consent",
             ),
             "zuri-leads.csv",
+            delimiter=delimiter,
         )
     if not prospecting_storage_approved():
         raise HTTPException(
@@ -740,6 +775,7 @@ def commercial_admin_export(
             "source_provider",
         ),
         "zuri-prospects.csv",
+        delimiter=delimiter,
     )
 
 

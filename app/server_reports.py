@@ -1,7 +1,12 @@
 """Protected Basic A4 reports composed from stored scan points."""
 
 import asyncio
+import fcntl
+import hashlib
 import json
+import os
+import tempfile
+from contextlib import asynccontextmanager
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -12,7 +17,58 @@ from .config.branding import BRANDING
 from .report_content import report_section
 from .config.maps import map_commercial_blocker, map_settings
 
-_RENDER_LIMIT = asyncio.Semaphore(1)
+_RENDER_WAIT = 5
+_MAX_PENDING = 4
+_inflight: dict[tuple, asyncio.Task] = {}
+
+
+def _busy() -> HTTPException:
+    return HTTPException(503, "Relatório ocupado. Tente novamente em instantes.",
+                         headers={"Retry-After": "5"})
+
+
+@asynccontextmanager
+async def _renderer_slot():
+    # All FastAPI workers in this container share the advisory file lock.
+    path = os.path.join(tempfile.gettempdir(), "geogrid-pdf-render.lock")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                await asyncio.sleep(0.1)
+        yield
+    finally:
+        os.close(fd)
+
+
+async def _bounded_render(scans, mode, orientation):
+    async with _renderer_admission():
+        return await _render_pdf(scans, mode, orientation)
+
+
+@asynccontextmanager
+async def _renderer_admission():
+    slot = _renderer_slot()
+    try:
+        async with asyncio.timeout(_RENDER_WAIT):
+            await slot.__aenter__()
+    except TimeoutError as error:
+        raise _busy() from error
+    try:
+        yield
+    finally:
+        await slot.__aexit__(None, None, None)
+
+
+def _remove_render(key, task):
+    if _inflight.get(key) is task:
+        _inflight.pop(key)
+    if not task.cancelled():
+        task.exception()  # Consume failures even if all HTTP clients disconnected.
+
 _STYLE = "https://tiles.openfreemap.org/styles/liberty"
 _JS = "https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"
 _CSS = "https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css"
@@ -198,10 +254,27 @@ async def professional_pdf(
                    or not (-90 <= lat <= 90 and -180 <= lng <= 180) for lat, lng in coordinates)
         ):
             raise HTTPException(409, "A pesquisa não possui uma grade geográfica integral.")
-    if _RENDER_LIMIT.locked():
-        raise HTTPException(503, "Outro relatório está sendo renderizado.")
+    # Callers authorize the specific snapshot before reaching this renderer.
+    # Coalesce only identical in-flight work. Completed documents are never cached.
+    payload = json.dumps(scans, ensure_ascii=False, sort_keys=True, default=str).encode()
+    key = (asyncio.get_running_loop(), mode, orientation, hashlib.sha256(payload).digest())
+    task = _inflight.get(key)
+    if task is None:
+        if len(_inflight) >= _MAX_PENDING:
+            raise _busy()
+        task = asyncio.create_task(_bounded_render(scans, mode, orientation))
+        _inflight[key] = task
+        task.add_done_callback(lambda finished: _remove_render(key, finished))
+    pdf = await asyncio.shield(task)
+    return Response(pdf, media_type="application/pdf", headers={
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": 'inline; filename="relatorio-smart-grid.pdf"',
+    })
+
+
+async def _render_pdf(scans, mode, orientation) -> bytes:
     try:
-        async with _RENDER_LIMIT, asyncio.timeout(30), async_playwright() as engine:
+        async with asyncio.timeout(30), async_playwright() as engine:
             async with await engine.chromium.launch(args=["--enable-unsafe-swiftshader"]) as browser:
                 page = await browser.new_page(viewport={"width": 1080 if orientation == "landscape" else 760, "height": 960})
                 async def allow_report_assets(route):
@@ -226,7 +299,4 @@ async def professional_pdf(
                     raise HTTPException(503, "A cartografia falhou durante a captura.")
     except (BrowserError, TimeoutError, ValueError) as error:
         raise HTTPException(503, "Não foi possível renderizar integralmente o relatório Liberty.") from error
-    return Response(pdf, media_type="application/pdf", headers={
-        "Cache-Control": "private, no-store",
-        "Content-Disposition": 'inline; filename="relatorio-smart-grid.pdf"',
-    })
+    return pdf

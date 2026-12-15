@@ -168,7 +168,14 @@ function renderTable(items) {
   notice.textContent = `${items.length} registro(s) exibido(s).`;
 }
 
-async function loadRecords() {
+const previousCandidates = document.getElementById("candidate-prev");
+const nextCandidates = document.getElementById("candidate-next");
+let recordsRequest = 0;
+
+async function loadRecords(offset = 0) {
+  const requestNumber = ++recordsRequest;
+  previousCandidates.hidden = true;
+  nextCandidates.hidden = true;
   notice.textContent = "Carregando…";
   const params = new URLSearchParams({ q: queryInput.value.trim(), limit: "200" });
   let endpoint = "/api/commercial/admin/leads";
@@ -177,6 +184,7 @@ async function loadRecords() {
     if (consent) params.set("marketing_consent", consent);
   } else {
     endpoint = "/api/commercial/admin/prospects";
+    params.set("offset", String(offset));
     const qualification = document.getElementById("qualification").value;
     const provider = document.getElementById("provider").value.trim();
     if (qualification) params.set("qualification", qualification);
@@ -188,7 +196,14 @@ async function loadRecords() {
   }
   try {
     const result = await requestJson(`${endpoint}?${params}`);
+    if (requestNumber !== recordsRequest) return;
     renderTable(result.items);
+    if (activeKind === "prospects") {
+      previousCandidates.hidden = offset === 0;
+      nextCandidates.hidden = offset + result.items.length >= result.summary.unique_companies || offset >= 100000;
+      previousCandidates.onclick = () => loadRecords(Math.max(0, offset - 200));
+      nextCandidates.onclick = () => loadRecords(offset + 200);
+    }
     const summary = document.getElementById("candidate-summary");
     summary.hidden = activeKind !== "prospects";
     if (result.summary) {
@@ -200,6 +215,7 @@ async function loadRecords() {
     }
     showMessage(`Sessão ativa: ${result.operator_id}`);
   } catch (error) {
+    if (requestNumber !== recordsRequest) return;
     notice.textContent = "";
     showMessage(error.message, true);
     if (error.message.includes("session")) setAuthenticated("");
@@ -242,12 +258,12 @@ document.querySelectorAll(".tab").forEach((tab) => {
     providerFilter.hidden = activeKind !== "prospects";
     document.getElementById("candidate-filters").hidden = activeKind !== "prospects";
     document.getElementById("candidate-summary").hidden = true;
-    exportLink.href = `/api/commercial/admin/export/${activeKind}.csv`;
+    exportLink.href = `/api/commercial/admin/export/${activeKind}.csv?excel=true`;
     loadRecords();
   });
 });
 
-document.getElementById("search").addEventListener("click", loadRecords);
+document.getElementById("search").addEventListener("click", () => loadRecords());
 queryInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter") loadRecords();
 });
@@ -322,6 +338,25 @@ const standardConfirm = document.getElementById("standard-confirm");
 const standardRefresh = document.getElementById("standard-refresh");
 const standardPath = "/api/commercial/admin/standard-scans";
 const standardStorage = "geogrid.standard-batch";
+let mainContext;
+
+function applyMainContext() {
+  if (!mainContext || !authenticatedOperator ||
+      JSON.parse(sessionStorage.getItem(standardStorageKey()) || "null")?.batch_id === null) return;
+  standardCompanies.value = String(mainContext.businessId || "");
+  if (!standardCompanies.value) standardCompanies.value = "";
+  standardKeywords.value = mainContext.keywords.join(" | ");
+  resetStandardQuote();
+}
+
+if (mainResearchView) {
+  window.addEventListener("message", (event) => {
+    if (event.origin !== location.origin || event.source !== window.parent ||
+        event.data?.type !== "geogrid-research-context") return;
+    mainContext = event.data;
+    applyMainContext();
+  });
+}
 let proposedStandard;
 let standardSubmitting = false;
 
@@ -343,7 +378,8 @@ async function loadStandardCompanies(selected) {
   const operator = authenticatedOperator;
   const companies = await requestJson("/api/businesses");
   if (mainResearchView && authenticatedOperator !== operator) return;
-  standardCompanies.replaceChildren(...companies.map((company) => new Option(company.name, company.id)));
+  const placeholder = mainResearchView ? [new Option("Selecione uma empresa", "")] : [];
+  standardCompanies.replaceChildren(...placeholder, ...companies.map((company) => new Option(company.name, company.id)));
   if (selected) standardCompanies.value = String(selected);
 }
 
@@ -366,6 +402,7 @@ async function restoreMainResearch(operatorId) {
     if (authenticatedOperator !== operatorId) return;
     standardRefresh.disabled = !standardHistory.value;
     if (standardHistory.value) await refreshStandard();
+    if (!company) applyMainContext();
     if (company && standardCompanies.value) {
       standardKeywords.value = company.keywords.join(" | ");
       standardSpacing.value = company.spacing_km;
@@ -470,7 +507,10 @@ standardForm.addEventListener("submit", async (event) => {
     });
     if (JSON.stringify(payload) !== JSON.stringify(standardPayload())) return;
     const cost = quote.total_usd == null ? "indisponível" : `US$ ${quote.total_usd}`;
-    standardStatus.textContent = `${quote.researches} pesquisas · ${quote.queries} consultas · estimativa ${cost}.`;
+    const displayCost = quote.total_usd == null ? cost : `US$ ${Number(quote.total_usd).toLocaleString("pt-BR", {
+      minimumFractionDigits: 4, maximumFractionDigits: 6,
+    })}`;
+    standardStatus.textContent = `${quote.researches} ${quote.researches === 1 ? "pesquisa" : "pesquisas"} · ${quote.queries} consultas · estimativa ${displayCost}.`;
     if (quote.enabled) {
       proposedStandard = { ...payload, approved_total_usd: quote.total_usd };
       standardConfirm.disabled = false;
@@ -532,6 +572,7 @@ async function refreshStandard() {
         if (["done", "partial"].includes(research.status)) {
           const report = document.createElement("a");
           report.href = `${path}/pdf`;
+          report.dataset.downloadReport = "";
           report.textContent = " PDF";
           item.append(report);
         }
@@ -549,6 +590,7 @@ async function refreshStandard() {
       const item = document.createElement("li");
       const link = document.createElement("a");
       link.href = `${standardPath}/${batchId}/companies/${business}/pdf`;
+          link.dataset.downloadReport = "";
       link.textContent = `PDF consolidado · ${group[0].company_name}`;
       item.append(link);
       rows.push(item);
@@ -598,6 +640,39 @@ standardConfirm.addEventListener("click", async () => {
     standardSubmitting = false;
   }
 });
+standardProgress.addEventListener("click", async (event) => {
+  const link = event.target.closest("a[data-download-report]");
+  if (!link) return;
+  event.preventDefault();
+  if (link.getAttribute("aria-busy") === "true") return;
+  link.setAttribute("aria-busy", "true");
+  const label = link.textContent;
+  link.textContent = "Gerando PDF…";
+  try {
+    const response = await fetch(link.href, { credentials: "same-origin", cache: "no-store" });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      const retry = response.headers.get("Retry-After");
+      const message = typeof body.detail === "string" ? body.detail : "Não foi possível gerar o PDF.";
+      throw new Error(retry ? `${message} Aguarde ${retry} segundos.` : message);
+    }
+    if (!response.headers.get("Content-Type")?.startsWith("application/pdf")) {
+      throw new Error("O servidor não retornou um PDF.");
+    }
+    const file = URL.createObjectURL(await response.blob());
+    const download = document.createElement("a");
+    download.href = file;
+    download.download = "smart-grid-zuri.pdf";
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(file), 10000);
+    standardStatus.textContent = "PDF gerado.";
+  } catch (error) {
+    standardStatus.textContent = error.message;
+  } finally {
+    link.textContent = label;
+    link.removeAttribute("aria-busy");
+  }
+});
 standardRefresh.addEventListener("click", refreshStandard);
 standardHistory.addEventListener("change", () => {
   standardProgress.replaceChildren();
@@ -635,9 +710,14 @@ document.getElementById("prospect-reprocess").addEventListener("submit", async (
   const button = event.submitter;
   button.disabled = true;
   try {
-    const result = await requestJson(`/api/commercial/admin/prospects/reprocess/${encodeURIComponent(id)}`, {
+    const dryRun = button.value !== "apply";
+    const result = await requestJson(`/api/commercial/admin/prospects/reprocess/${encodeURIComponent(id)}?dry_run=${dryRun}`, {
       method: "POST", body: "{}",
     });
+    if (dryRun) {
+      status.textContent = `Prévia: ${result.distinct_candidate_keys} chaves de empresas · ${result.raw_candidates} ocorrências · ${result.with_phone} com telefone.`;
+      return;
+    }
     status.textContent = `Empresas encontradas: ${result.unique_candidates} · Novas observações: ${result.captured} · Conflitos: ${result.identity_conflicts}.`;
     if (activeKind === "prospects") await loadRecords();
   } catch (error) { status.textContent = error.message; }

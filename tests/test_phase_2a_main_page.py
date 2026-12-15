@@ -41,6 +41,8 @@ async def test_phase_2a_panel_access_timeout_and_receipt_recovery():
         "completed_points": 9, "total_points": 9,
     }
 
+    pdf_attempts = []
+
     async def serve(route):
         nonlocal logged_in
         path = route.request.url.removeprefix("https://fixture.test").split("?", 1)[0]
@@ -76,6 +78,13 @@ async def test_phase_2a_panel_access_timeout_and_receipt_recovery():
             await route.fulfill(json={"batches": batches})
         elif path == f"{standard}/fixture-batch":
             await route.fulfill(json={"batch_id": "fixture-batch", "researches": [research]})
+        elif path == f"{standard}/fixture-batch/researches/fixture-request/pdf":
+            pdf_attempts.append(path)
+            if len(pdf_attempts) == 1:
+                await route.fulfill(status=503, headers={"Retry-After": "5"},
+                                    json={"detail": "Relatório ocupado."})
+            else:
+                await route.fulfill(content_type="application/pdf", body=b"%PDF-1.4")
         elif path == f"{standard}/fixture-batch/researches/fixture-request":
             await route.fulfill(json={"keyword": "Pesquisa sintética", "grid_size": 3, "total": 9,
                                      "points": [{"row": i//3, "col": i%3, "status": "ok", "rank": i+1}
@@ -93,10 +102,11 @@ async def test_phase_2a_panel_access_timeout_and_receipt_recovery():
             await frame.locator("#operator-id").fill("fixture")
             await frame.locator("#operator-token").fill("x" * 32)
             await frame.get_by_role("button", name="Entrar").click()
-            await frame.locator("#standard-companies option").wait_for(state="attached")
+            await frame.locator("#standard-companies option[value='1']").wait_for(state="attached")
+            await frame.locator("#standard-companies").select_option("1")
             await frame.locator("#standard-keywords").fill("Pesquisa sintética")
             await frame.get_by_role("button", name="Calcular estimativa").click()
-            await frame.get_by_text("1 pesquisas · 9 consultas · estimativa US$ 0.009000.").wait_for()
+            await frame.get_by_text("1 pesquisa · 9 consultas · estimativa US$ 0,0090.").wait_for()
             assert not attempts
             await frame.locator("#standard-confirm").evaluate("(button) => { button.click(); button.click(); }")
             await frame.locator("#standard-status").get_by_text("Envio sem confirmação. Tente recuperar com a mesma chave.").wait_for()
@@ -111,6 +121,13 @@ async def test_phase_2a_panel_access_timeout_and_receipt_recovery():
             assert await frame.locator(".standard-heatmap > span").count() == 9
             pdf = frame.get_by_role("link", name="PDF", exact=True)
             assert (await pdf.get_attribute("href")).endswith("/researches/fixture-request/pdf")
+            await pdf.evaluate("(link) => { link.click(); link.click(); }")
+            await frame.get_by_text("Relatório ocupado. Aguarde 5 segundos.").wait_for()
+            assert len(pdf_attempts) == 1
+            assert await frame.locator(".standard-heatmap > span").count() == 9
+            async with page.expect_download() as download:
+                await pdf.click()
+            assert (await download.value).suggested_filename == "smart-grid-zuri.pdf"
             assert len(attempts) == 2 and len(batches) == 1
 
             expired = True

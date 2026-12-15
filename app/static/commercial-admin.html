@@ -91,7 +91,8 @@
         </form>
         <form id="prospect-reprocess">
           <label>ID da pesquisa Live concluída <input id="prospect-reprocess-id" type="number" min="1" required></label>
-          <button type="submit">Importar candidatos armazenados</button>
+          <button type="submit" value="preview">Simular importação</button>
+          <button type="submit" value="apply">Importar candidatos armazenados</button>
           <p id="prospect-reprocess-status" role="status"></p>
         </form>
       </details>
@@ -144,10 +145,12 @@
             </select></label>
           </div>
           <button id="search" class="button" type="button">Filtrar</button>
-          <a id="export" class="button secondary" href="/api/commercial/admin/export/leads.csv">Exportar CSV elegível</a>
+          <a id="export" class="button secondary" href="/api/commercial/admin/export/leads.csv?excel=true">Exportar CSV elegível</a>
         </div>
         <p id="candidate-summary" hidden aria-live="polite"></p>
         <p id="notice" role="status" aria-live="polite"></p>
+        <button id="candidate-prev" type="button" hidden>Página anterior</button>
+        <button id="candidate-next" type="button" hidden>Próxima página</button>
         <div class="table-wrap">
           <table>
             <thead id="table-head"></thead>

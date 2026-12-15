@@ -91,7 +91,7 @@ def _qualification(data_mode: str, observations: int, best_rank: int | None) -> 
     return "low"
 
 
-def capture_completed_scan(scan_id: int) -> dict:
+def capture_completed_scan(scan_id: int, *, dry_run: bool = False) -> dict:
     """Retain eligible competitors from completed Express or manual Live scans."""
 
     scan = db.get_scan(scan_id)
@@ -104,7 +104,7 @@ def capture_completed_scan(scan_id: int) -> dict:
         return {"captured": 0, "reason": "prospecting_use_not_approved"}
 
     with db.connect() as connection:
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("BEGIN" if dry_run else "BEGIN IMMEDIATE")
         diagnostic = connection.execute(
             "SELECT d.id, d.lead_id, d.product_id, "
             "b.name AS target_name, b.cid AS target_cid, b.place_id AS target_place_id "
@@ -250,6 +250,15 @@ def capture_completed_scan(scan_id: int) -> dict:
                             if candidate[key] is not None:
                                 current[key] = candidate[key]
 
+        if dry_run:
+            return {
+                "dry_run": True,
+                "captured": 0,
+                "raw_candidates": raw_count,
+                "distinct_candidate_keys": len(grouped),
+                "with_phone": sum(bool(candidate["phone"]) for candidate in grouped.values()),
+            }
+
         captured = 0
         new_candidates = 0
         previously_known = 0
@@ -394,6 +403,43 @@ def capture_completed_scan(scan_id: int) -> dict:
         }
 
 
+def historical_live_page(
+    *, scan_ids: list[int], business_id: int | None, start: str | None,
+    end: str | None, after_id: int, through_id: int | None, limit: int, dry_run: bool,
+) -> dict:
+    """Recover one bounded page of already stored manual Live data."""
+    clauses = ["status = 'done'", "origin = 'web'", "result_provider = 'dataforseo_live'",
+               "finished IS NOT NULL", "id > ?", "id <= ?"]
+    with db.connect() as connection:
+        if through_id is None:
+            through_id = connection.execute("SELECT COALESCE(MAX(id), 0) FROM scans").fetchone()[0]
+        args = [after_id, through_id]
+        if scan_ids:
+            clauses.append(f"id IN ({','.join('?' for _ in scan_ids)})")
+            args.extend(scan_ids)
+        if business_id is not None:
+            clauses.append("business_id = ?")
+            args.append(business_id)
+        for operator, value in ((">=", start), ("<", end)):
+            if value is not None:
+                clauses.append(f"date(finished) {operator} ?")
+                args.append(value)
+        ids = [row[0] for row in connection.execute(
+            f"SELECT id FROM scans WHERE {' AND '.join(clauses)} ORDER BY id LIMIT ?",
+            (*args, limit + 1),
+        )]
+    page = ids[:limit]
+    return {
+        "dry_run": dry_run,
+        "through_id": through_id,
+        "next_after_id": page[-1] if len(ids) > limit else None,
+        "items": [
+            {"scan_id": scan_id, **capture_completed_scan(scan_id, dry_run=dry_run)}
+            for scan_id in page
+        ],
+    }
+
+
 def _observation_scope(scan_id: int | None, keyword: str | None) -> tuple[str, list]:
     clauses = []
     parameters = []
@@ -413,6 +459,7 @@ def list_prospects(
     provider: str | None = None,
     export_eligible: bool | None = None,
     limit: int = 200,
+    offset: int = 0,
     category: str | None = None,
     scan_id: int | None = None,
     keyword: str | None = None,
@@ -483,8 +530,8 @@ def list_prospects(
                 + "SELECT p.*, COALESCE(counts.diagnostics_seen, 0) AS diagnostics_seen, "
                 "COALESCE(counts.observation_count, 0) AS scoped_observation_count, "
                 f"counts.best_rank AS scoped_best_rank {prospects} {where} "
-                "ORDER BY p.last_seen_at DESC, p.id DESC LIMIT ?",
-                (*observation_parameters, *parameters, limit),
+                "ORDER BY p.last_seen_at DESC, p.id DESC LIMIT ? OFFSET ?",
+                (*observation_parameters, *parameters, limit, offset),
             )
         ]
         _attach_provider_positions(connection, items, scan_id=scan_id, keyword=keyword)

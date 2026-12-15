@@ -1,0 +1,2 @@
+# Rollback
+Com aprovação da operação, retornar ao digest anterior pelo EasyPanel, preservando volumes, credenciais, configuração financeira e workflows ativos. Conferir sessão, saúde, histórico SQLite, pendências, reservas e journal. Conciliar trabalhos em andamento antes de autorizar qualquer repetição. Restauração de dados é uma decisão de recuperação separada, pois pode substituir alterações legítimas posteriores ao backup. O diff GTM não introduz migrações.
