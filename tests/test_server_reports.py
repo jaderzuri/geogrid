@@ -224,7 +224,48 @@ async def test_render_limit_and_incomplete_grid_fail_before_launch(monkeypatch):
     with pytest.raises(HTTPException) as error:
         await server_reports.basic_pdf([scan])
     assert error.value.status_code == 409
-    async with server_reports._RENDER_LIMIT:
+    monkeypatch.setattr(server_reports, "_RENDER_WAIT", 0.01)
+    async with server_reports._renderer_slot():
         with pytest.raises(HTTPException) as error:
             await server_reports.basic_pdf([example_scan("grade", 3)])
         assert error.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_inflight_pdf_coalesces_and_separate_jobs_are_bounded(monkeypatch):
+    import asyncio
+
+    monkeypatch.setenv("GEOGRID_MAP_PROVIDER", "openfreemap")
+    monkeypatch.setenv("GEOGRID_MAP_PROVIDER_COMMERCIAL_USE_APPROVED", "true")
+    monkeypatch.setattr(server_reports, "_RENDER_WAIT", 0.02)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    renders = []
+
+    async def render(scans, mode, orientation):
+        keyword = scans[0]["keyword"]
+        renders.append(keyword)
+        started.set()
+        if keyword == "primeiro":
+            await release.wait()
+            return b"%PDF-first"
+        if keyword == "falha":
+            raise HTTPException(503, "falha simulada")
+        return b"%PDF-next"
+
+    monkeypatch.setattr(server_reports, "_render_pdf", render)
+    first = asyncio.create_task(server_reports.basic_pdf([example_scan("primeiro", 3)]))
+    await started.wait()
+    same = asyncio.create_task(server_reports.basic_pdf([example_scan("primeiro", 3)]))
+    with pytest.raises(HTTPException) as busy:
+        await server_reports.basic_pdf([example_scan("outro", 3)])
+    assert busy.value.headers["Retry-After"] == "5"
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
+    assert (await same).body == b"%PDF-first"
+    assert renders == ["primeiro"]
+    with pytest.raises(HTTPException):
+        await server_reports.basic_pdf([example_scan("falha", 3)])
+    assert (await server_reports.basic_pdf([example_scan("próximo", 3)])).body == b"%PDF-next"
