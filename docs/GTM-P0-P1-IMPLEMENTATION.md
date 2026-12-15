@@ -1,13 +1,13 @@
-# GTM P0 + P1 — entrega para revisão
-Base: PR #18, commit `1660c92b7beaebcf8049a371d669469a964e963f`. O diff preserva workflows, migrações, reservas e os indicadores históricos.
+# Implementação GTM da V2
 
-| Frente | Entrega | Gate pendente |
+O PR #20 depende da branch do PR #19. A V2 inclui a migração PostgreSQL 015 e os workflows 03 e 02 compatíveis com o contrato V2.
+
+| Frente | Entrega da V2 | Validação externa pendente |
 | --- | --- | --- |
-| PDF Basic | Espera limitada por renderizador, deduplicação de pedidos simultâneos e erro amigável no painel | Concorrência em réplica e smoke Liberty em homologação |
-| Histórico | Prévia sem escrita para Live manual armazenado | Recuperação Standard e verificação do histórico real |
-| Central | Paginação de candidatos e CSV compatível com Excel pt-BR na Central | Segmentação por carteira e ampliação auditada da deduplicação |
-| UX manual | Empresa e palavras-chave do painel principal, seleção explícita e custo localizado | Revisão de tabela de concorrentes e validação visual em homologação |
-| Planejamento | Estimativa por palavra-chave e empresa na resposta do orçamento | Lote operacional e saldo atual para as dez empresas |
-| Profundidade | Auditoria de 20/100 e gates documentados | Implementação e homologação do Standard expandido |
+| PDF Basic | Renderização limitada, reuso de tarefa simultânea no processo e estado de erro no painel | Liberty real, capacidade e topologia de destino |
+| Histórico | Recuperação explícita Live e Standard elegível com prévia e cursor | Inventário autorizado do acervo |
+| Central e CSV | Segregação das carteiras Standard, filtros e seleção na exportação | Aceite dos operadores no ambiente de destino |
+| Planejamento | Prévia de 270 consultas em 10 empresas sintéticas calculada pelo ledger | Lista comercial e limite vigentes |
+| Profundidade | Standard Normal manual 3×3 até 100 e diagnóstico Top 20 | Tarifa da conta e autorização operacional |
 
-Nenhuma alteração em produção. A política e as tarifas da fila continuam sendo a referência para submissões.
+O [runbook da versão candidata](GTM-V2-RELEASE-CANDIDATE.md) tem o procedimento de homologação, instalação e rollback.

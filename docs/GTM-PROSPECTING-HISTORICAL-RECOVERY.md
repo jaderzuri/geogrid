@@ -3,7 +3,7 @@ Na Central, em Configurações, informe o ID de uma pesquisa Live manual conclu�
 
 A importação individual existente continua disponível em **Importar candidatos armazenados**. O conjunto de observações idempotentes é persistido somente após aprovação de retenção. O simulador não acessa DataForSEO.
 
-A recuperação e ingestão de Standard manual estão pendentes. Os resultados Standard históricos retidos no fluxo atual se limitam ao Top 20. Qualquer recuperação deve usar exclusivamente os resultados existentes e manter separadas as pesquisas de cada operador autorizado.
+Os resultados Standard históricos retidos no fluxo atual se limitam ao Top 20. Qualquer recuperação deve usar exclusivamente os resultados existentes e manter separadas as pesquisas de cada operador autorizado.
 
 Para Live manual, `POST /api/commercial/admin/prospects/reprocess-page` aceita `scan_ids`, `business_id`, `start_date` (inclusiva), `end_date` (exclusiva), `limit` (até 25) e `dry_run` (padrão true). Guarde `through_id`, `next_after_id` e os filtros. Reenvie o limite superior e avance usando o próximo ID como `after_id`. Use `dry_run=false` após revisar a página e reenvie exatamente os mesmos filtros e cursor. Em uma interrupção, repetir a página é seguro pelas chaves idempotentes. Por se tratar de um limite de IDs, pesquisas antigas que mudarem de estado durante a paginação podem surgir numa segunda varredura.
 

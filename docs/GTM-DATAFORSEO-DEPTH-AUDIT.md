@@ -5,7 +5,7 @@
 - A lista comercial pode ter menos registros do que a profundidade solicitada. Tipo de resultado, identidade forte, empresa alvo e aprovação de retenção afetam o total.
 - A tabela enviada pelo operador indica, para Google Maps, US$ 0,0006 Normal, US$ 0,0012 Priority e US$ 0,002 Live por 100 resultados. A consulta documental a partir deste ambiente recebeu 403 do proxy. Considerar essa tabela uma referência de preço até validar cobrança contratual, arredondamento, opções adicionais e tratamento de respostas parciais. A reserva interna é calculada pela tarifa configurada no ledger.
 
-Para Standard até 100, a autorização deve persistir modalidade, profundidade e tarifa imutáveis por pedido. Validar a propagação na submissão, separar Top 20 de excedentes na ingestão, autorizar retenção e testar o mesmo payload com profundidades 20/100, comprovando métricas idênticas. Nenhuma mudança de profundidade Standard está incluída.
+Para Standard até 100, a autorização deve persistir modalidade, profundidade e tarifa imutáveis por pedido. Validar a propagação na submissão, separar Top 20 de excedentes na ingestão, autorizar retenção e testar o mesmo payload com profundidades 20/100, comprovando métricas idênticas. A seção V2 descreve o contrato que substitui essa configuração fixa.
 
 ## V2
 - O Standard Normal manual 3×3 aceita 20 ou 100. Priority, Express e demais solicitações seguem em 20. O valor padrão é 20.

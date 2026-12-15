@@ -5,7 +5,7 @@
 - [ ] Validar prévia histórica sem escrita, importação repetida e CSV no Excel pt-BR.
 - [ ] Validar backup restaurável, digest disponível para rollback e volume correto antes da janela.
 - [ ] Aprovar orçamento e autorização de cada pesquisa real em separado.
-- [ ] Homologar Standard >20 e recuperação histórica em lote antes de oferecer essas funções.
+- [ ] Homologar o Standard de 100 e a recuperação histórica em lote no ambiente de destino antes de oferecê-los.
 
 ## V2
 - [ ] Confirmar exatamente três palavras-chave por empresa no plano de dez empresas e 270 consultas sem escrita no ledger.
