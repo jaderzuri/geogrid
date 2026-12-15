@@ -490,9 +490,12 @@ def list_prospects(
     operator_scope: str | None = None,
     selected_ids: list[int] | None = None,
     export_only: bool = False,
+    include_authorized: bool = True,
 ) -> list[dict]:
     clauses = ["(p.operator_scope IS NULL OR p.operator_scope = ?)"]
     parameters: list[object] = [operator_scope]
+    if not include_authorized:
+        clauses.append("p.data_mode = 'synthetic'")
     if selected_ids:
         clauses.append(f"p.id IN ({','.join('?' for _ in selected_ids)})")
         parameters.extend(selected_ids)
@@ -550,10 +553,11 @@ def list_prospects(
             summary.update(dict(totals))
             if not prospecting_storage_approved():
                 summary["export_eligible"] = 0
-            raw = connection.execute(
-                "SELECT COALESCE(SUM(raw_count), 0) FROM live_prospecting_captures"
-            ).fetchone()[0]
-            summary["live_raw_records"] = raw
+            summary["live_raw_records"] = (
+                connection.execute(
+                    "SELECT COALESCE(SUM(raw_count), 0) FROM live_prospecting_captures"
+                ).fetchone()[0] if include_authorized else 0
+            )
         items = [
             dict(row)
             for row in connection.execute(

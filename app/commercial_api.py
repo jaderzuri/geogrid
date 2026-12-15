@@ -474,7 +474,7 @@ def commercial_config():
         "real_express_enabled": real_gate["enabled"],
         "real_express_blockers": real_gate["blockers"],
         "commercial_diagnostics_gate": landing_diagnostics_gate(),
-        "prospecting_export_enabled": prospecting_storage_approved(),
+        "prospecting_export_enabled": source_approved,
         "products": products,
         "limits": limits,
         "contact_url": _commercial_contact_url(),
@@ -628,10 +628,12 @@ def commercial_admin_prospects(
 ):
     operator_id = _require_admin_session(request)
     summary: dict = {}
+    source_approved = prospecting_storage_approved()
     return {
         "operator_id": operator_id,
         "items": prospecting.list_prospects(
             **filters, limit=limit, offset=offset, summary=summary, operator_scope=operator_id,
+            include_authorized=source_approved,
         ),
         "summary": summary,
         "prospecting_export_enabled": prospecting_storage_approved(),

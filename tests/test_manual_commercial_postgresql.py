@@ -57,10 +57,29 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         connection.execute("ALTER ROLE p0_worker LOGIN PASSWORD 'isolated-worker-fixture'")
         connection.execute("UPDATE public.geogrid_budget SET manual_standard_enabled=true WHERE scope_type='system'")
         connection.execute("UPDATE geogrid_retry_policy SET response_recovery_enabled=true WHERE policy_key='processor'")
+        connection.execute("""
+            CREATE ROLE fixture_fastapi LOGIN PASSWORD 'isolated-fastapi-fixture'
+              NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
+            GRANT SELECT ON public.geogrid_budget, public.geogrid_standard_depth_tariffs,
+                public.geogrid_manual_standard_batches, public.geogrid_requests,
+                public.geogrid_tasks TO fixture_fastapi;
+            GRANT INSERT ON public.geogrid_manual_standard_batches,
+                public.geogrid_requests TO fixture_fastapi;
+        """)
+    app_dsn = make_conninfo(dsn, user="fixture_fastapi", password="isolated-fastapi-fixture")
+    with psycopg.connect(app_dsn) as connection:
+        assert connection.execute("""
+            SELECT NOT rolsuper AND NOT rolcreaterole AND NOT rolbypassrls
+            FROM pg_roles WHERE rolname=current_user
+        """).fetchone() == (True,)
+        assert connection.execute("""
+            SELECT NOT has_table_privilege(current_user,'public.geogrid_budget','UPDATE')
+               AND NOT has_table_privilege(current_user,'public.geogrid_standard_depth_tariffs','UPDATE')
+        """).fetchone() == (True,)
     worker_dsn = make_conninfo(dsn, user="p0_worker", password="isolated-worker-fixture")
     assert db.get_scan(historical) == historical_snapshot
     for key, value in {
-        "GEOGRID_FINANCE_DATABASE_URL": dsn,
+        "GEOGRID_FINANCE_DATABASE_URL": app_dsn,
         "GEOGRID_MANUAL_STANDARD_ENABLED": "true",
         "GEOGRID_STANDARD_DEPTH_100_ENABLED": "true",
         "ZURI_PROSPECTING_DATA_USE_APPROVED": "true",

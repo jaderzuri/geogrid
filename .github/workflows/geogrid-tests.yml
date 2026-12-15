@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: Baixar codigo
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Configurar Python
         uses: actions/setup-python@v5
@@ -86,6 +88,8 @@ jobs:
       - name: Validar controle do canário em PostgreSQL descartável
         run: |
           docker pull postgres:16-alpine
+          bash scripts/gtm-hml/upgrade-postgres.sh
+          bash scripts/gtm-hml/upgrade-sqlite.sh
           bash scripts/p0-canary/test-local.sh
           bash scripts/p0-canary/test-local.sh tests/test_manual_commercial_postgresql.py
           GEOGRID_TEST_STANDARD_DEPTH=100 bash scripts/p0-canary/test-local.sh tests/test_manual_commercial_postgresql.py

@@ -91,6 +91,12 @@ def test_live_capture_reprocess_dedup_top20_and_permissions(tmp_path, monkeypatc
         assert export.content.startswith(b"\xef\xbb\xbfname;phone;")
         assert "'+55 11 91234-5678" in export.text
 
+        monkeypatch.setenv("ZURI_PROSPECTING_DATA_USE_APPROVED", "false")
+        revoked = client.get("/api/commercial/admin/prospects").json()
+        assert revoked["items"] == []
+        assert revoked["summary"]["unique_companies"] == revoked["summary"]["live_raw_records"] == 0
+        assert client.get("/api/commercial/admin/export/prospects.csv").status_code == 403
+
 
 def test_prospect_observations_and_positions_follow_scan_and_keyword_filters(tmp_path, monkeypatch):
     import json
