@@ -253,7 +253,7 @@
     {
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "const scan = $json;\nconst request = $('Extract Exact Google Place ID').item.json;\nif (!scan.scan_id || scan.grid_size !== (request.grid_size ?? 3) || scan.spacing_km !== (request.spacing_km ?? 1) || scan.total !== request.total_points || scan.points?.length !== request.total_points || scan.language_code !== 'pt') throw new Error('Smart Grid returned an unexpected external scan contract');\nconst tasks = scan.points.map(p => ({ keyword: scan.keyword, location_coordinate: `${p.lat},${p.lng},14z`, language_code: 'pt', priority: request.standard_priority ?? 1, depth: 20, tag: `${request.request_id}:${p.row}:${p.col}` }));\nreturn { json: { request_id: request.request_id, claim_token: request.claim_token, scan_id: scan.scan_id, business_id: scan.business_id, center: scan.center, points: scan.points.map(p => ({ row: p.row, col: p.col, lat: p.lat, lng: p.lng })), tasks } };"
+        "jsCode": "const scan = $json;\nconst request = $('Extract Exact Google Place ID').item.json;\nif (!scan.scan_id || scan.grid_size !== (request.grid_size ?? 3) || scan.spacing_km !== (request.spacing_km ?? 1) || scan.total !== request.total_points || scan.points?.length !== request.total_points || scan.language_code !== 'pt') throw new Error('Smart Grid returned an unexpected external scan contract');\nconst tasks = scan.points.map(p => ({ keyword: scan.keyword, location_coordinate: `${p.lat},${p.lng},14z`, language_code: 'pt', priority: request.standard_priority ?? 1, tag: `${request.request_id}:${p.row}:${p.col}` }));\nreturn { json: { request_id: request.request_id, claim_token: request.claim_token, scan_id: scan.scan_id, business_id: scan.business_id, center: scan.center, points: scan.points.map(p => ({ row: p.row, col: p.col, lat: p.lat, lng: p.lng })), tasks } };"
       },
       "id": "40a9be28-aea5-4c44-880a-dab1697b06b4",
       "name": "Build Nine Standard Tasks",
@@ -292,7 +292,7 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT geogrid_authorize_task_post($1::uuid,$2::uuid,$3::text) AS authorized;",
+        "query": "SELECT geogrid_authorize_standard_depth($1::uuid,$2::uuid,$3::text) AS standard_depth;",
         "options": {
           "queryReplacement": "={{ [$('Build Nine Standard Tasks').item.json.request_id, $('Build Nine Standard Tasks').item.json.claim_token, $('Build Nine Standard Tasks').item.json.scan_id] }}"
         }
@@ -321,7 +321,7 @@
         "genericAuthType": "httpBasicAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ $('Build Nine Standard Tasks').item.json.tasks }}",
+        "jsonBody": "={{ [20, 100].includes(Number($json.standard_depth)) ? $('Build Nine Standard Tasks').item.json.tasks.map(task => ({ ...task, depth: Number($json.standard_depth) })) : (() => { throw new Error('Missing authorized Standard depth'); })() }}",
         "options": {
           "response": {
             "response": {

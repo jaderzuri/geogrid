@@ -56,7 +56,7 @@ def test_live_capture_reprocess_dedup_top20_and_permissions(tmp_path, monkeypatc
         preview = client.post(path, params={"dry_run": True}).json()
         assert preview == {
             "dry_run": True, "captured": 0, "raw_candidates": 9,
-            "distinct_candidate_keys": 2, "with_phone": 2,
+            "distinct_candidate_keys": 2, "with_phone": 2, "identity_conflicts": 0,
         }
         assert prospecting.exportable_prospects() == []
         batch_path = "/api/commercial/admin/prospects/reprocess-page"
@@ -90,6 +90,12 @@ def test_live_capture_reprocess_dedup_top20_and_permissions(tmp_path, monkeypatc
         export = client.get("/api/commercial/admin/export/prospects.csv", params={"excel": True})
         assert export.content.startswith(b"\xef\xbb\xbfname;phone;")
         assert "'+55 11 91234-5678" in export.text
+
+        monkeypatch.setenv("ZURI_PROSPECTING_DATA_USE_APPROVED", "false")
+        revoked = client.get("/api/commercial/admin/prospects").json()
+        assert revoked["items"] == []
+        assert revoked["summary"]["unique_companies"] == revoked["summary"]["live_raw_records"] == 0
+        assert client.get("/api/commercial/admin/export/prospects.csv").status_code == 403
 
 
 def test_prospect_observations_and_positions_follow_scan_and_keyword_filters(tmp_path, monkeypatch):

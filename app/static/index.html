@@ -280,10 +280,23 @@ __GEOGRID_MAP_DEPENDENCIES__
               aria-controls="compBody" aria-label="Recolher concorrentes">−</button>
     </div>
     <div id="compBody">
+      <div class="competitor-tools">
+        <input id="compSearch" type="search" aria-label="Buscar concorrentes" placeholder="Buscar concorrentes">
+        <label>Ordenar <select id="compSort"><option value="observed">Ordem do diagnóstico</option><option value="name">Nome</option><option value="presence">Presença</option></select></label>
+        <button id="compExpand" type="button" aria-pressed="false">Ampliar tabela</button>
+        <a id="compLeads" href="/api/commercial/admin#prospects">Ver leads encontrados</a>
+      </div>
+      <div class="competitor-table-scroll" tabindex="0" role="region" aria-label="Tabela de concorrentes">
       <table id="compTable">
         <thead><tr><th>#</th><th>Empresa / posição original observada</th><th>Contato</th><th>Identificadores</th><th data-indicator-column="solv">SoLV</th><th data-indicator-column="atrp">ATRP (média)</th><th data-indicator-column="found">Presença</th><th>★</th></tr></thead>
         <tbody></tbody>
       </table>
+      </div>
+      <div class="competitor-tools">
+        <button id="compPrev" type="button" hidden>Anterior</button>
+        <p id="compPage" role="status"></p>
+        <button id="compNext" type="button" hidden>Próxima</button>
+      </div>
     </div>
   </div>
 

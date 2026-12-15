@@ -791,11 +791,32 @@ function renderMetrics() {
     ).join("");
 }
 
+const competitorPageSize = 20;
+let competitorPage = 0;
+let competitorScan = null;
+
 function renderCompetitors() {
   const s = S.scan, list = s.competitors || [];
   $("#compCard").classList.toggle("hidden", !list.length);
   const me = myKey();
-  $("#compTable tbody").innerHTML = list.map((c, i) => {
+  $("#compLeads").href = Number.isInteger(s.id) ? `/api/commercial/admin?scan_id=${s.id}#prospects` : "/api/commercial/admin#prospects";
+  const query = $("#compSearch").value.trim().toLocaleLowerCase("pt-BR");
+  if (competitorScan !== s.id) {
+    competitorScan = s.id;
+    competitorPage = 0;
+  }
+  const filtered = list.map((competitor, index) => ({ competitor, index })).filter(({ competitor }) =>
+    !query || String(competitor.name).toLocaleLowerCase("pt-BR").includes(query));
+  const sort = $("#compSort").value;
+  if (sort === "name") filtered.sort((a, b) => a.competitor.name.localeCompare(b.competitor.name, "pt-BR"));
+  if (sort === "presence") filtered.sort((a, b) => b.competitor.found_pct - a.competitor.found_pct);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / competitorPageSize));
+  competitorPage = Math.min(competitorPage, pageCount - 1);
+  $("#compPrev").hidden = competitorPage === 0;
+  $("#compNext").hidden = competitorPage >= pageCount - 1;
+  $("#compPage").textContent = `${filtered.length} concorrentes · página ${competitorPage + 1} de ${pageCount}`;
+  const start = competitorPage * competitorPageSize;
+  $("#compTable tbody").innerHTML = filtered.slice(start, start + competitorPageSize).map(({ competitor: c, index: i }) => {
     const occurrences = competitorOccurrences(c);
     const bestPosition = occurrences
       .filter((entry) => entry.position !== null)
@@ -831,10 +852,12 @@ function renderCompetitors() {
           : esc(website);
       }).join("<br>")
       : "Indisponível";
-    const identifiersHtml = [
-      `CID: ${cids.length ? cids.map(esc).join(", ") : "Indisponível"}`,
-      `Place ID: ${placeIds.length ? placeIds.map(esc).join(", ") : "Indisponível"}`,
-    ].join("<br>");
+    const identifier = (kind, value) => `<li>${kind}: ${esc(value)} <button type="button" data-copy-competitor="${esc(value)}">Copiar</button></li>`;
+    const identifiers = [...cids.map((value) => identifier("CID", value)),
+      ...placeIds.map((value) => identifier("Place ID", value))];
+    const identifiersHtml = identifiers.length
+      ? `<details><summary>Ver identificadores</summary><ul>${identifiers.join("")}</ul></details>`
+      : "Indisponíveis";
     return `
     <tr data-i="${i}" class="${sameBiz(c, me) ? "me" : ""} ${S.competitor && sameBiz(c, S.competitor) ? "sel" : ""}">
       <td>${i + 1}</td>
@@ -850,7 +873,27 @@ function renderCompetitors() {
   }).join("");
   updateIndicatorVisibility();
 }
-$("#compTable tbody").addEventListener("click", (e) => {
+for (const field of [$("#compSearch"), $("#compSort")]) {
+  field.addEventListener("input", () => { competitorPage = 0; renderCompetitors(); });
+}
+$("#compPrev").addEventListener("click", () => { competitorPage -= 1; renderCompetitors(); });
+$("#compNext").addEventListener("click", () => { competitorPage += 1; renderCompetitors(); });
+$("#compExpand").addEventListener("click", () => {
+  const expanded = $("#compCard").classList.toggle("competitors-expanded");
+  $("#compExpand").textContent = expanded ? "Voltar ao mapa" : "Ampliar tabela";
+  $("#compExpand").setAttribute("aria-pressed", String(expanded));
+});
+$("#compTable tbody").addEventListener("click", async (e) => {
+  const copy = e.target.closest("[data-copy-competitor]");
+  if (copy) {
+    try {
+      await navigator.clipboard.writeText(copy.dataset.copyCompetitor);
+      copy.textContent = "Copiado";
+    } catch {
+      copy.textContent = "Selecione o identificador";
+    }
+    return;
+  }
   if (e.target.closest("a, details")) return;
   const tr = e.target.closest("tr"); if (!tr) return;
   const c = S.scan.competitors[+tr.dataset.i];

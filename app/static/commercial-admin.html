@@ -61,10 +61,15 @@
                 <option value="9">9 × 9</option>
               </select>
             </label>
+            <label>Resultados por ponto para prospecção
+              <select id="standard-depth"><option value="20">Até 20</option><option value="100">Até 100 (requer autorização)</option></select>
+            </label>
             <label>Espaçamento em km <input id="standard-spacing" type="number" min="0.01" max="50" step="any" value="1"></label>
             <details class="standard-legacy">
               <summary>Importar várias empresas por CSV</summary>
               <label>Arquivo CSV <input id="standard-csv-file" type="file" accept=".csv,text/csv"></label>
+              <button id="standard-plan-add" type="button">Adicionar empresa e palavras-chave selecionadas</button>
+              <label><input type="checkbox" id="standard-planning-only" checked> Apenas planejar este CSV</label>
               <label>Lista CSV (se preenchida, será usada na estimativa)
                 <textarea id="standard-csv" rows="5" placeholder="business_id,keywords,grid_size,spacing_km"></textarea>
               </label>
@@ -74,6 +79,7 @@
             <button type="button" id="standard-refresh" disabled>Atualizar andamento</button>
           </div>
           <p id="standard-status" role="status"></p>
+          <ol id="standard-plan" hidden></ol>
           <label>Histórico de lotes <select id="standard-history"><option value="">Selecione um lote</option></select></label>
           <ul id="standard-progress"></ul>
           <section id="standard-heatmap" aria-label="Grade de posições"></section>
@@ -94,6 +100,12 @@
           <button type="submit" value="preview">Simular importação</button>
           <button type="submit" value="apply">Importar candidatos armazenados</button>
           <p id="prospect-reprocess-status" role="status"></p>
+        </form>
+        <form id="standard-recover">
+          <label>UUID de uma solicitação Standard concluída <input id="standard-recover-id" required maxlength="36"></label>
+          <button type="submit" value="preview">Simular recuperação Standard</button>
+          <button type="submit" value="apply" id="standard-recover-apply" disabled>Importar para minha carteira</button>
+          <p id="standard-recover-status" role="status"></p>
         </form>
       </details>
       <details class="panel" id="finance-panel">
@@ -147,7 +159,17 @@
           <button id="search" class="button" type="button">Filtrar</button>
           <a id="export" class="button secondary" href="/api/commercial/admin/export/leads.csv?excel=true">Exportar CSV elegível</a>
         </div>
+        <dialog id="candidate-history">
+          <form method="dialog"><button type="submit">Fechar histórico</button></form>
+          <h2 id="candidate-history-title">Histórico</h2>
+          <p id="candidate-history-summary" role="status"></p>
+          <a id="candidate-map-link" target="_blank" rel="noopener noreferrer" hidden>Abrir no Google Maps</a>
+          <ul id="candidate-history-presence"></ul>
+          <ul id="candidate-history-records"></ul>
+          <button id="candidate-history-more" type="button" hidden>Mais observações</button>
+        </dialog>
         <p id="candidate-summary" hidden aria-live="polite"></p>
+        <a id="candidate-export-selected" class="button secondary" hidden>Exportar selecionados</a>
         <p id="notice" role="status" aria-live="polite"></p>
         <button id="candidate-prev" type="button" hidden>Página anterior</button>
         <button id="candidate-next" type="button" hidden>Próxima página</button>

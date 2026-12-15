@@ -289,6 +289,14 @@ CREATE INDEX IF NOT EXISTS idx_commercial_prospect_observations_scan
     ON commercial_prospect_observations(scan_id);
 CREATE INDEX IF NOT EXISTS idx_commercial_prospect_observations_lead
     ON commercial_prospect_observations(lead_id, observed_at DESC);
+CREATE TABLE IF NOT EXISTS standard_prospecting_point_results (
+    scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+    point_row INTEGER NOT NULL,
+    point_col INTEGER NOT NULL,
+    observed_count INTEGER NOT NULL CHECK (observed_count BETWEEN 1 AND 100),
+    results TEXT NOT NULL,
+    PRIMARY KEY (scan_id, point_row, point_col)
+);
 CREATE TABLE IF NOT EXISTS live_prospecting_point_results (
     scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
     point_row INTEGER NOT NULL,
@@ -765,6 +773,9 @@ def init_db() -> None:
         prospect_columns = {
             row["name"] for row in c.execute("PRAGMA table_info(commercial_prospects)")
         }
+        if "operator_scope" not in prospect_columns:
+            c.execute("ALTER TABLE commercial_prospects ADD COLUMN operator_scope TEXT")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_prospect_operator ON commercial_prospects(operator_scope)")
         for name in ("phone", "website"):
             if name not in prospect_columns:
                 c.execute(f"ALTER TABLE commercial_prospects ADD COLUMN {name} TEXT")
@@ -1085,6 +1096,27 @@ def save_external_points(
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         scan = self_external_scan(c, client_id, external_id)
+        for item in points:
+            if item.get("prospecting_results") is None:
+                continue
+            current = c.execute("""
+                SELECT observed_count, results FROM standard_prospecting_point_results
+                WHERE scan_id=? AND point_row=? AND point_col=?
+            """, (scan["id"], item["row"], item["col"])).fetchone()
+            observed = len(item["results"]) + len(item["prospecting_results"])
+            serialized = json.dumps(item["prospecting_results"], ensure_ascii=False, sort_keys=True)
+            if current and (current["observed_count"], current["results"]) != (observed, serialized):
+                raise ExternalConflictError("a terminal point prospecting outcome cannot be replaced")
+            if not current:
+                if scan["external_finished"] or not any(
+                    point["row"] == item["row"] and point["col"] == item["col"]
+                    and point["status"] == "pending" for point in scan["points"]
+                ):
+                    raise ExternalConflictError("prospecting data requires a pending point")
+                c.execute("""
+                    INSERT INTO standard_prospecting_point_results
+                    (scan_id, point_row, point_col, observed_count, results) VALUES (?,?,?,?,?)
+                """, (scan["id"], item["row"], item["col"], observed, serialized))
         if scan["external_finished"]:
             for item in points:
                 current = next(

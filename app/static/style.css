@@ -273,3 +273,19 @@ tr.sel td { background: #fef3c7; }
 #commercial-research-dialog::backdrop { background: rgb(20 30 35 / 55%); }
 .commercial-dialog-actions { display: flex; justify-content: flex-end; padding: .65rem; }
 #commercial-research-frame { width: 100%; flex: 1; min-height: 0; border: 0; }
+
+@media screen {
+  #compBody .competitor-table-scroll { overflow: auto; max-height: min(65vh, 38rem); }
+  #compBody #compTable { min-width: 850px; table-layout: auto; }
+  #compBody #compTable th { position: sticky; top: 0; z-index: 1; background: #edf3f1; }
+  #compBody #compTable .competitor-name { min-width: 16rem; overflow-wrap: break-word; }
+  #compBody #compTable .competitor-contact { min-width: 13rem; overflow-wrap: break-word; }
+  #compBody #compTable .competitor-contact a[href^="tel:"] { white-space: nowrap; }
+  #compBody #compTable .competitor-identifiers { min-width: 9rem; max-width: 15rem; }
+  #compBody .competitor-tools { display: flex; gap: .6rem; flex-wrap: wrap; margin-bottom: .6rem; }
+  #compCard.competitors-expanded {
+    position: fixed; inset: .5rem; width: auto; max-width: none; max-height: none;
+    z-index: 1100; background: white; overflow: auto;
+  }
+  #compCard.competitors-expanded #compBody { margin: .5rem 0 0; }
+}

@@ -474,7 +474,7 @@ def commercial_config():
         "real_express_enabled": real_gate["enabled"],
         "real_express_blockers": real_gate["blockers"],
         "commercial_diagnostics_gate": landing_diagnostics_gate(),
-        "prospecting_export_enabled": prospecting_storage_approved(),
+        "prospecting_export_enabled": source_approved,
         "products": products,
         "limits": limits,
         "contact_url": _commercial_contact_url(),
@@ -601,9 +601,7 @@ def commercial_admin_leads(
     }
 
 
-@router.get("/api/commercial/admin/prospects")
-def commercial_admin_prospects(
-    request: Request,
+def _prospect_filters(
     q: str = Query(default="", max_length=120),
     qualification: Literal["priority", "standard", "low", "simulation"] | None = None,
     provider: str | None = Query(default=None, max_length=100),
@@ -612,24 +610,60 @@ def commercial_admin_prospects(
     scan_id: int | None = Query(default=None, ge=1),
     keyword: str | None = Query(default=None, max_length=255),
     contact: Literal["phone", "mobile", "landline", "website", "none"] | None = None,
+    selected_ids: list[int] | None = Query(default=None, max_length=200),
+):
+    if selected_ids and any(item <= 0 for item in selected_ids):
+        raise HTTPException(422, "Seleção inválida.")
+    return dict(query=q, qualification=qualification, provider=provider,
+                export_eligible=export_eligible, category=category, scan_id=scan_id,
+                keyword=keyword, contact=contact, selected_ids=selected_ids)
+
+
+@router.get("/api/commercial/admin/prospects")
+def commercial_admin_prospects(
+    request: Request,
+    filters: dict = Depends(_prospect_filters),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0, le=100_000),
 ):
     operator_id = _require_admin_session(request)
     summary: dict = {}
+    source_approved = prospecting_storage_approved()
     return {
         "operator_id": operator_id,
         "items": prospecting.list_prospects(
-            query=q,
-            qualification=qualification,
-            provider=provider,
-            export_eligible=export_eligible,
-            limit=limit, offset=offset, category=category, scan_id=scan_id, keyword=keyword,
-            contact=contact, summary=summary,
+            **filters, limit=limit, offset=offset, summary=summary, operator_scope=operator_id,
+            include_authorized=source_approved,
         ),
         "summary": summary,
         "prospecting_export_enabled": prospecting_storage_approved(),
     }
+
+
+@router.get("/api/commercial/admin/prospects/audit")
+def commercial_prospect_audit(request: Request):
+    from .prospect_audit import summarize
+
+    _require_secure_admin_request(request)
+    operator = _require_admin_session(request)
+    try:
+        return summarize(operator)
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+
+
+@router.get("/api/commercial/admin/prospects/{prospect_id}/history")
+def commercial_prospect_history(
+    prospect_id: int, request: Request, offset: int = Query(default=0, ge=0, le=100_000),
+):
+    _require_secure_admin_request(request)
+    operator = _require_admin_session(request)
+    if not prospecting_storage_approved():
+        raise HTTPException(403, "Uso dos dados de prospecção não autorizado.")
+    history = prospecting.prospect_history(prospect_id, operator, offset)
+    if history is None:
+        raise HTTPException(404, "Candidato não encontrado.")
+    return history
 
 
 class LiveDepthIn(BaseModel):
@@ -712,7 +746,9 @@ def _csv_response(items: list[dict], columns: tuple[str, ...], filename: str, *,
     writer = csv.writer(output, delimiter=delimiter, lineterminator="\r\n")
     writer.writerow(columns)
     for item in items:
-        writer.writerow(_csv_cell(item.get(column)) for column in columns)
+        values = (_csv_cell(item.get(column)) for column in columns)
+        writer.writerow("'" + value if column == "cid" and value.isdigit() and len(value) >= 15
+                        else value for column, value in zip(columns, values))
     return Response(
         content=output.getvalue().encode("utf-8-sig"),
         media_type="text/csv; charset=utf-8",
@@ -729,8 +765,9 @@ def commercial_admin_export(
     record_type: Literal["leads", "prospects"],
     request: Request,
     excel: bool = False,
+    filters: dict = Depends(_prospect_filters),
 ):
-    _require_admin_session(request)
+    operator_id = _require_admin_session(request)
     delimiter = ";" if excel else ","
     if record_type == "leads":
         return _csv_response(
@@ -754,8 +791,15 @@ def commercial_admin_export(
             status_code=403,
             detail="Prospecting data export is disabled until source-use approval is configured",
         )
+    items = prospecting.list_prospects(
+        **filters, operator_scope=operator_id, export_only=True, limit=5001,
+    )
+    if len(items) > 5000:
+        raise HTTPException(422, "Refine os filtros para exportar até 5.000 candidatos por arquivo.")
+    for item in items:
+        item["best_rank_in_any_point"] = item["best_rank"]
     return _csv_response(
-        prospecting.exportable_prospects(),
+        items,
         (
             "name",
             "phone",

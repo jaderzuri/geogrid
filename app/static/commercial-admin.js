@@ -106,6 +106,73 @@ function makeContactCell(value, kind) {
   return cell;
 }
 
+const selectedExport = document.getElementById("candidate-export-selected");
+
+function updateSelectedExport() {
+  const selected = [...tableBody.querySelectorAll("input[data-candidate-id]:checked")];
+  const url = new URL(exportLink.href);
+  for (const item of selected) url.searchParams.append("selected_ids", item.dataset.candidateId);
+  selectedExport.href = url;
+  selectedExport.hidden = selected.length === 0;
+  selectedExport.textContent = `Exportar selecionados (${selected.length})`;
+}
+
+let historyRequest = 0;
+async function showCandidateHistory(id, offset) {
+  const requestNumber = ++historyRequest;
+  const dialog = document.getElementById("candidate-history");
+  const summary = document.getElementById("candidate-history-summary");
+  const records = document.getElementById("candidate-history-records");
+  const more = document.getElementById("candidate-history-more");
+  const mapLink = document.getElementById("candidate-map-link");
+  const presence = document.getElementById("candidate-history-presence");
+  if (!dialog.open) dialog.showModal();
+  more.hidden = true;
+  if (offset === 0) {
+    records.replaceChildren();
+    presence.replaceChildren();
+    mapLink.hidden = true;
+    document.getElementById("candidate-history-title").textContent = "Histórico";
+  }
+  summary.textContent = "Carregando…";
+  try {
+    const data = await requestJson(`/api/commercial/admin/prospects/${id}/history?offset=${offset}`);
+    if (requestNumber !== historyRequest) return;
+    document.getElementById("candidate-history-title").textContent = data.name;
+    const stats = data.summary;
+    const average = stats.mean_position?.toLocaleString("pt-BR", { maximumFractionDigits: 1 }) ?? "—";
+    summary.textContent = `${stats.observations} observações · Melhor posição ${stats.best_position ?? "—"} · Média ${average} · Top 3: ${stats.top_3} · Top 10: ${stats.top_10} · Top 20: ${stats.top_20}`;
+    if (data.rating) {
+      summary.textContent += ` · Avaliação ${data.rating.rating ?? "—"} · ${data.rating.reviews ?? "—"} avaliações`;
+    }
+    if (data.place_id || /^\d+$/.test(data.cid ?? "")) {
+      const url = new URL(data.place_id ? "https://www.google.com/maps/search/" : "https://www.google.com/maps");
+      if (data.place_id) {
+        url.search = new URLSearchParams({ api: "1", query: data.name, query_place_id: data.place_id });
+      } else {
+        url.searchParams.set("cid", data.cid);
+      }
+      mapLink.href = url;
+      mapLink.hidden = false;
+    }
+    presence.replaceChildren(...data.presence.map((grid) => {
+      const row = document.createElement("li");
+      row.textContent = `Pesquisa ${grid.scan_id} · ${grid.grid_size}×${grid.grid_size} · ${grid.observed_points}/${grid.grid_points} pontos observados · ${grid.diagnostic_points} no Top 20`;
+      return row;
+    }));
+    for (const item of data.items) {
+      const row = document.createElement("li");
+      row.textContent = `${item.origin_business} · ${item.keyword} · ${item.grid_size}×${item.grid_size} · L${item.point_row + 1}, C${item.point_col + 1} · Ordem ${item.result_rank} · Posição original ${item.provider_position ?? "—"}`;
+      records.append(row);
+    }
+    const next = offset + data.items.length;
+    more.hidden = next >= stats.observations || next > 100000;
+    more.onclick = () => showCandidateHistory(id, next);
+  } catch (error) {
+    if (requestNumber === historyRequest) summary.textContent = error.message;
+  }
+}
+
 function renderTable(items) {
   const columns = activeKind === "leads"
     ? [
@@ -119,7 +186,9 @@ function renderTable(items) {
       ["Criado em", "created_at"],
     ]
     : [
+      ["Seleção", "selected"],
       ["Empresa candidata", "name"],
+      ["Histórico", "details"],
       ["Telefone", "phone"],
       ["Tipo de telefone", "phone_type"],
       ["Website", "website"],
@@ -152,6 +221,28 @@ function renderTable(items) {
   for (const item of items) {
     const row = document.createElement("tr");
     for (const [, key] of columns) {
+      if (key === "details") {
+        const cell = document.createElement("td");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "Ver observações";
+        button.addEventListener("click", () => showCandidateHistory(item.id, 0));
+        cell.append(button);
+        row.append(cell);
+        continue;
+      }
+      if (key === "selected") {
+        const cell = document.createElement("td");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.dataset.candidateId = item.id;
+        checkbox.disabled = !item.export_eligible;
+        checkbox.setAttribute("aria-label", `Selecionar ${item.name}`);
+        checkbox.addEventListener("change", updateSelectedExport);
+        cell.append(checkbox);
+        row.append(cell);
+        continue;
+      }
       let value = item[key];
       if (key === "phone_type") value = { mobile: "Celular", landline: "Fixo", other: "Tipo não classificado" }[value];
       if (key === "marketing_consent" || key === "export_eligible") {
@@ -165,6 +256,7 @@ function renderTable(items) {
     }
     tableBody.append(row);
   }
+  selectedExport.hidden = true;
   notice.textContent = `${items.length} registro(s) exibido(s).`;
 }
 
@@ -199,6 +291,13 @@ async function loadRecords(offset = 0) {
     if (requestNumber !== recordsRequest) return;
     renderTable(result.items);
     if (activeKind === "prospects") {
+      const filters = new URLSearchParams(params);
+      filters.delete("offset");
+      filters.delete("limit");
+      filters.set("excel", "true");
+      exportLink.href = `/api/commercial/admin/export/prospects.csv?${filters}`;
+      exportLink.hidden = !result.prospecting_export_enabled;
+      exportLink.textContent = `Exportar CSV elegível (${result.summary.export_eligible})`;
       previousCandidates.hidden = offset === 0;
       nextCandidates.hidden = offset + result.items.length >= result.summary.unique_companies || offset >= 100000;
       previousCandidates.onclick = () => loadRecords(Math.max(0, offset - 200));
@@ -208,7 +307,7 @@ async function loadRecords(offset = 0) {
     summary.hidden = activeKind !== "prospects";
     if (result.summary) {
       const totals = result.summary;
-      summary.textContent = `Brutos Live (total): ${totals.live_raw_records} · Empresas únicas: ${totals.unique_companies} · Telefones: ${totals.with_phone} · Celulares: ${totals.mobile} · Fixos: ${totals.landline} · Websites: ${totals.with_website} · Exportáveis: ${totals.export_eligible}`;
+      summary.textContent = `Brutos Live (total): ${totals.live_raw_records} · Empresas únicas: ${totals.unique_companies} · Telefones: ${totals.with_phone} · Celulares: ${totals.mobile} · Fixos: ${totals.landline} · Websites: ${totals.with_website} · Exportáveis: ${totals.export_eligible} · Inelegíveis: ${totals.unique_companies - totals.export_eligible}`;
     }
     if (activeKind === "prospects" && !result.prospecting_export_enabled) {
       notice.textContent += " Exportação bloqueada até aprovação de uso da fonte.";
@@ -259,6 +358,8 @@ document.querySelectorAll(".tab").forEach((tab) => {
     document.getElementById("candidate-filters").hidden = activeKind !== "prospects";
     document.getElementById("candidate-summary").hidden = true;
     exportLink.href = `/api/commercial/admin/export/${activeKind}.csv?excel=true`;
+    exportLink.hidden = activeKind === "prospects";
+    exportLink.textContent = "Exportar CSV elegível";
     loadRecords();
   });
 });
@@ -370,6 +471,7 @@ if (mainResearchView) {
 }
 
 function resetStandardQuote() {
+  document.getElementById("standard-plan").hidden = true;
   proposedStandard = undefined;
   standardConfirm.disabled = true;
 }
@@ -451,11 +553,32 @@ document.getElementById("standard-new-business").addEventListener("click", async
   }
 });
 
-function standardPayload() {
-  if (!mainResearchView && standardCsv.value.trim()) {
-    return { modality: standardMode.value, csv_text: standardCsv.value };
+const standardDepth = document.getElementById("standard-depth");
+const planningOnly = document.getElementById("standard-planning-only");
+
+document.getElementById("standard-plan-add").addEventListener("click", () => {
+  const business = Number(standardCompanies.value);
+  const keywords = standardKeywords.value.split("|").map((word) => word.trim()).filter(Boolean);
+  const spacing = Number(standardSpacing.value);
+  if (!business || !keywords.length || !Number.isFinite(spacing) || spacing <= 0) {
+    standardStatus.textContent = "Selecione empresa, palavras-chave e espaçamento para adicionar ao plano.";
+    return;
   }
-  return { modality: mainResearchView ? "normal" : standardMode.value, companies: [{
+  const cells = [business, keywords.join("|"), standardGrid.value, spacing];
+  const row = cells.map((value) => `"${String(value).replaceAll('"', '""')}"`).join(",");
+  const csv = standardCsv.value.trim() || "business_id,keywords,grid_size,spacing_km";
+  standardCsv.value = `${csv}\n${row}`;
+  planningOnly.checked = true;
+  resetStandardQuote();
+  standardStatus.textContent = "Empresa adicionada. Calcule a estimativa para revisar o plano.";
+});
+
+function standardPayload() {
+  const depth = standardDepth.value === "100" ? { prospecting_depth: 100 } : {};
+  if (!mainResearchView && standardCsv.value.trim()) {
+    return { ...depth, modality: standardMode.value, csv_text: standardCsv.value };
+  }
+  return { ...depth, modality: mainResearchView ? "normal" : standardMode.value, companies: [{
     business_id: Number(standardCompanies.value),
     keywords: standardKeywords.value.split("|").map((word) => word.trim()).filter(Boolean),
     grid_size: mainResearchView ? 3 : Number(standardGrid.value),
@@ -484,7 +607,7 @@ standardMode.addEventListener("change", async () => {
     if (standardMode.value === "live") standardStatus.textContent = error.message;
   }
 });
-for (const field of [standardCsv, standardCompanies, standardKeywords, standardGrid, standardSpacing]) {
+for (const field of [standardCsv, standardCompanies, standardKeywords, standardGrid, standardSpacing, standardDepth, planningOnly]) {
   field.addEventListener("input", resetStandardQuote);
 }
 document.getElementById("standard-csv-file").addEventListener("change", async (event) => {
@@ -511,7 +634,23 @@ standardForm.addEventListener("submit", async (event) => {
       minimumFractionDigits: 4, maximumFractionDigits: 6,
     })}`;
     standardStatus.textContent = `${quote.researches} ${quote.researches === 1 ? "pesquisa" : "pesquisas"} · ${quote.queries} consultas · estimativa ${displayCost}.`;
-    if (quote.enabled) {
+    const plan = document.getElementById("standard-plan");
+    plan.replaceChildren(...(quote.research_plan ?? []).map((research) => {
+      const item = document.createElement("li");
+      item.textContent = `${research.business_name} · ${research.keyword} · ${research.spacing_km} km · ${research.queries} pontos · ${research.estimated_usd == null ? "Custo indisponível" : "US$ " + Number(research.estimated_usd).toLocaleString("pt-BR", { minimumFractionDigits: 4, maximumFractionDigits: 6 })}`;
+      return item;
+    }));
+    plan.hidden = !plan.childElementCount;
+    const budget = quote.available_budget;
+    if (budget) {
+      const usd = (value) => value == null ? "indisponível" : Number(value).toLocaleString("pt-BR", {
+        style: "currency", currency: "USD", minimumFractionDigits: 3, maximumFractionDigits: 6,
+      });
+      standardStatus.textContent += ` Saldo diário ${usd(budget.daily_free)} de ${usd(budget.daily_cap)}. Saldo do evento ${usd(budget.event_free)} de ${usd(budget.event_cap)}.`;
+    }
+    if (quote.enabled && payload.csv_text && planningOnly.checked) {
+      standardStatus.textContent += " Prévia de planejamento.";
+    } else if (quote.enabled) {
       proposedStandard = { ...payload, approved_total_usd: quote.total_usd };
       standardConfirm.disabled = false;
     } else {
@@ -723,3 +862,43 @@ document.getElementById("prospect-reprocess").addEventListener("submit", async (
   } catch (error) { status.textContent = error.message; }
   finally { button.disabled = false; }
 });
+
+const standardRecoverForm = document.getElementById("standard-recover");
+const standardRecoverId = document.getElementById("standard-recover-id");
+const standardRecoverApply = document.getElementById("standard-recover-apply");
+let recoveryPreview = null;
+standardRecoverId.addEventListener("input", () => {
+  recoveryPreview = null;
+  standardRecoverApply.disabled = true;
+});
+standardRecoverForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const status = document.getElementById("standard-recover-status");
+  const id = standardRecoverId.value.trim();
+  const dryRun = event.submitter.value !== "apply";
+  if (!dryRun && recoveryPreview?.id !== id) return;
+  try {
+    event.submitter.disabled = true;
+    const result = await requestJson(`${standardPath}/recover`, {
+      method: "POST", headers: manualHeaders,
+      body: JSON.stringify({ request_ids: [id], dry_run: dryRun,
+        through_id: dryRun ? null : recoveryPreview.through_id }),
+    });
+    if (id !== standardRecoverId.value.trim()) return;
+    const item = result.items[0];
+    recoveryPreview = dryRun && item?.distinct_candidate_keys > 0 ? { id, through_id: result.through_id } : null;
+    status.textContent = dryRun
+      ? (item?.dry_run ? `${item.distinct_candidate_keys} chaves encontradas na prévia.` : "Nenhuma pesquisa elegível encontrada.")
+      : `${item?.captured ?? 0} novas observações importadas.`;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    if (dryRun) event.submitter.disabled = false;
+    standardRecoverApply.disabled = !recoveryPreview;
+  }
+});
+if (location.hash === "#prospects") {
+  const scanId = new URLSearchParams(location.search).get("scan_id");
+  if (/^[1-9]\d*$/.test(scanId ?? "")) document.getElementById("candidate-scan-id").value = scanId;
+  document.querySelector('[data-kind="prospects"]').click();
+}

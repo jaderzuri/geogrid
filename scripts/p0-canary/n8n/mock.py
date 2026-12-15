@@ -8,6 +8,8 @@ scans = {}
 points = {}
 completed = set()
 scenario = os.environ.get("SCENARIO")
+if scenario == "extended":
+    os.environ["MOCK_STANDARD_DEPTH"] = "100"
 
 if scenario == "commercial":
     standard_response = m._json_response
@@ -24,7 +26,7 @@ if scenario == "commercial":
 class Handler(m.MockHandler):
     def do_GET(self):
         if self.path == "/state":
-            m._json_response(self, 200, dict(points=len(points), complete=bool(completed), completed_scans=len(completed), counts=m._counts))
+            m._json_response(self, 200, dict(points=len(points), extended=sum(p.get("contract_version")==2 and len(p["results"])==20 and len(p["prospecting_results"])==80 for p in points.values()), complete=bool(completed), completed_scans=len(completed), counts=m._counts))
         else:
             super().do_GET()
 

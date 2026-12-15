@@ -44,7 +44,9 @@ GRANT SELECT, INSERT, UPDATE ON public.geogrid_tasks, public.geogrid_budget,
 GRANT DELETE ON public.geogrid_tasks TO p0_worker_executor;
 GRANT INSERT (request_id, event_key, event_type, payload), SELECT (event_key)
     ON public.geogrid_crm_outbox TO p0_worker_executor;
-GRANT SELECT ON public.geogrid_retry_policy TO p0_worker_executor;
+GRANT SELECT ON public.geogrid_retry_policy, public.geogrid_standard_depth_tariffs TO p0_worker_executor;
+GRANT EXECUTE ON FUNCTION public.geogrid_authorize_standard_depth(uuid,uuid,text),
+    public.geogrid_poll_standard_depth(text,uuid) TO p0_worker_executor;
 GRANT USAGE ON SEQUENCE public.geogrid_execution_logs_log_id_seq TO p0_worker_executor;
 DO $$
 DECLARE
@@ -55,6 +57,8 @@ BEGIN
   SELECT p.*, pg_get_function_arguments(p.oid) AS args, pg_get_function_result(p.oid) AS result
   FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
   WHERE n.nspname='public' AND p.oid = ANY (ARRAY[
+      'public.geogrid_authorize_standard_depth(uuid,uuid,text)'::regprocedure,
+      'public.geogrid_poll_standard_depth(text,uuid)'::regprocedure,
       'public.geogrid_authorize_task_post(uuid,uuid,text)'::regprocedure,
       'public.geogrid_claim_paid_response_recovery(text)'::regprocedure,
       'public.geogrid_claim_pending_tasks(text,integer)'::regprocedure,
@@ -86,8 +90,8 @@ BEGIN
   );
   EXECUTE format('ALTER FUNCTION p0_worker_api.%I(%s) OWNER TO p0_worker_executor',proc.proname,oidvectortypes(proc.proargtypes));
  END LOOP;
- IF installed <> 17 THEN
-    RAISE EXCEPTION 'Expected 17 exact entry points, found %', installed;
+ IF installed <> 19 THEN
+    RAISE EXCEPTION 'Expected 19 exact entry points, found %', installed;
  END IF;
 END $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA p0_worker_api FROM PUBLIC;
