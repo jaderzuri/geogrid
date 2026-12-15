@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 3 ]]; then
-  echo "Usage: bash run.sh normal|lost|journal|commercial workflow-02.json workflow-03.json" >&2
+  echo "Usage: bash run.sh normal|extended|lost|journal|commercial workflow-02.json workflow-03.json" >&2
   exit 2
 fi
-case "$1" in normal|lost|journal|commercial) ;; *) exit 2 ;; esac
+case "$1" in normal|extended|lost|journal|commercial) ;; *) exit 2 ;; esac
 source02=$(realpath "$2")
 source03=$(realpath "$3")
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -43,15 +43,20 @@ if [[ "$1" == commercial ]]; then
   psql -c "UPDATE geogrid_budget SET cap_amount_usd=.0198 WHERE scope_type='event' AND scope_key='manual-standard';
            UPDATE geogrid_budget SET manual_standard_enabled=true WHERE scope_type='system' AND scope_key='default';"
 else
+depth=20
+if [[ "$1" == extended ]]; then
+  depth=100
+  psql -c 'INSERT INTO geogrid_standard_depth_tariffs VALUES (100,.001,true)'
+fi
 psql -c "INSERT INTO geogrid_manual_standard_batches(batch_id,operator_id,fingerprint) VALUES ('$batch','fixture','fixture');
-INSERT INTO geogrid_requests (request_id,idempotency_key,payload_fingerprint,campaign_id,contact_name,company_name,email,whatsapp,city,state,google_maps_url,keyword,consent_at,total_points,manual_business_id,manual_batch_id,grid_size,spacing_km,standard_priority,manual_unit_cost_ceiling_usd) VALUES ('$req','fixture','fixture','manual-standard','','Fixture','','','','','','fixture',now(),9,1,'$batch',3,1,1,.001);"
+INSERT INTO geogrid_requests (request_id,idempotency_key,payload_fingerprint,campaign_id,contact_name,company_name,email,whatsapp,city,state,google_maps_url,keyword,consent_at,total_points,manual_business_id,manual_batch_id,grid_size,spacing_km,standard_priority,manual_unit_cost_ceiling_usd,standard_depth) VALUES ('$req','fixture','fixture','manual-standard','','Fixture','','','','','','fixture',now(),9,1,'$batch',3,1,1,.001,$depth);"
 fi
 psql < "$repo/scripts/p0-canary/install-worker.sql"
 psql -c "ALTER ROLE p0_worker LOGIN PASSWORD 'fixture-worker-only';"
 docker exec -i -e PGPASSWORD=fixture-worker-only "$pg" psql -h 127.0.0.1 -X \
   -U p0_worker -d geogrid_queue -v ON_ERROR_STOP=1 \
   < "$repo/scripts/p0-canary/check-worker.sql"
-if [[ "$1" != commercial ]]; then
+if [[ "$1" != commercial && "$1" != extended ]]; then
   psql -v "allowed_request=$req" < "$script_dir/check-other-uuid.sql"
   psql < "$script_dir/check-existing-queue.sql"
 fi
@@ -106,7 +111,7 @@ SQL
   [[ $(state) == 'done|1|consumed|9' ]] || { state; exit 1; }
   docker exec "$mock" python -c 'import json,urllib.request; s=json.load(urllib.request.urlopen("http://127.0.0.1:8081/state")); print(s); assert s["points"]==9 and s["complete"] and s["counts"]==dict(task_post=1,task_get=9,places=0,crm_events=0)'
   ;;
-normal)
+normal|extended)
   execute 2
   [[ $(state) == 'submitted|1|consumed|9' ]] || { state; exit 1; }
   execute 2
@@ -115,5 +120,8 @@ normal)
   [[ $(state) == 'done|1|consumed|9' ]] || { state; exit 1; }
   execute 3
   docker exec "$mock" python -c 'import json,urllib.request; s=json.load(urllib.request.urlopen("http://127.0.0.1:8081/state")); print(s); assert s["points"]==9 and s["complete"] and s["counts"]==dict(task_post=1,task_get=9,places=0,crm_events=0)'
+  if [[ "$1" == extended ]]; then
+    docker exec "$mock" python -c 'import json,urllib.request; s=json.load(urllib.request.urlopen("http://127.0.0.1:8081/state")); assert s["extended"] == 9'
+  fi
   ;;
 esac

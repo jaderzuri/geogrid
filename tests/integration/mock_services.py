@@ -123,7 +123,7 @@ class MockHandler(BaseHTTPRequestHandler):
         if any(
             task.get("priority") != 1
             or task.get("language_code") != "pt"
-            or task.get("depth") != 20
+            or task.get("depth") != int(os.environ.get("MOCK_STANDARD_DEPTH", "20"))
             for task in body
         ):
             _json_response(
@@ -233,6 +233,12 @@ class MockHandler(BaseHTTPRequestHandler):
                 "address": "São Paulo, SP",
             },
         ]
+        if task.get("depth") == 100:
+            items.extend(
+                {"type": "maps_search", "rank_absolute": rank, "cid": str(9400000 + rank),
+                 "title": f"Concorrente sintético {rank}", "latitude": lat, "longitude": lng}
+                for rank in range(3, 101)
+            )
         _json_response(
             self,
             200,
