@@ -1,0 +1,8 @@
+# Profundidade DataForSEO
+- Standard Normal e Priority passam pelo workflow 02. `Build Nine Standard Tasks` declara `depth: 20`. A prioridade vem de `request.standard_priority` com fallback 1.
+- Workflow 03 recupera o resultado Advanced por ID persistido. A normalização filtra `maps_search` e aplica `slice(0, 20)` antes do callback. Aumentar apenas a profundidade da submissão deixaria os itens extras fora da importação.
+- Live parte de 20. Acima de 20, o ledger usa uma tarifa habilitada em `geogrid_live_depth_tariffs` e revalida profundidade e preço antes da chamada. `run_scan` mantém Top 20 nos pontos que alimentam os indicadores e guarda extras autorizados em `live_prospecting_point_results`.
+- A lista comercial pode ter menos registros do que a profundidade solicitada. Tipo de resultado, identidade forte, empresa alvo e aprovação de retenção afetam o total.
+- A tabela enviada pelo operador indica, para Google Maps, US$ 0,0006 Normal, US$ 0,0012 Priority e US$ 0,002 Live por 100 resultados. A consulta documental a partir deste ambiente recebeu 403 do proxy. Considerar essa tabela uma referência de preço até validar cobrança contratual, arredondamento, opções adicionais e tratamento de respostas parciais. A reserva interna é calculada pela tarifa configurada no ledger.
+
+Para Standard até 100, a autorização deve persistir modalidade, profundidade e tarifa imutáveis por pedido. Validar a propagação na submissão, separar Top 20 de excedentes na ingestão, autorizar retenção e testar o mesmo payload com profundidades 20/100, comprovando métricas idênticas. Nenhuma mudança de profundidade Standard está incluída.
