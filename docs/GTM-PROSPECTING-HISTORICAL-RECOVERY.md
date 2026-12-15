@@ -17,3 +17,18 @@ sqlite3 -readonly "$GEOGRID_DB" "
     WHERE source_provider IN ('dataforseo_live', 'dataforseo_standard');
 "
 ```
+
+## V2 — Standard Normal e Priority manual
+`POST /api/commercial/admin/standard-scans/recover` exige a sessão comercial e a autorização da fonte. Envie `X-GeoGrid-Manual: 1` no modo permanente. O operador vem da sessão e a propriedade vem do lote no PostgreSQL. O cursor combina `after_id` e `through_id`, em ordem de UUID. É possível filtrar por `request_ids`, `business_id`, `keyword`, `modality`, `start_date` e `end_date`. Execute inicialmente com `dry_run: true`. Depois de inspecionar a prévia, repita a mesma página com `dry_run: false` e o `through_id` retornado. Avance com `next_after_id` e preserve os filtros. Repetir uma página já gravada não duplica observações.
+
+Datas usam a finalização UTC no PostgreSQL. Como os UUIDs não são cronológicos, uma pesquisa concorrente que finalize abaixo do limite superior pode entrar na janela. Uma nova varredura idempotente cobre alterações ocorridas durante a operação. O painel também oferece prévia e importação de um UUID por vez.
+
+O histórico manual sem vínculo de lote comprovável não entra na carteira. Standard histórico usa os resultados já retidos no SQLite. O diagnóstico não é refeito e nenhum endpoint do provedor é acionado.
+
+Para auditar o acervo autorizado de uma carteira, execute em um serviço aprovado, após confirmar o operador:
+
+```bash
+docker exec <CONTEINER_FASTAPI_AUTORIZADO> python -m app.prospect_audit --operator <OPERADOR_APROVADO> --format json
+```
+
+A CLI abre SQLite com `mode=ro`, usa uma transação de leitura e não imprime contatos. Ela conta candidatos e observações retidos, pontos e profundidade observada de pesquisas com observações, e agrupamentos por provedor, categoria e palavra-chave. Ela não contabiliza pesquisas sem candidatos retidos, cidade não estruturada ou conflitos descartados antes da persistência. A API `GET /api/commercial/admin/prospects/audit` usa a sessão como escopo.
