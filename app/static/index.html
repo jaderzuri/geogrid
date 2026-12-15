@@ -28,6 +28,11 @@ __GEOGRID_MAP_DEPENDENCIES__
       <span>Indicadores e visualizações</span>
     </button>
   </header>
+  <section class="commercial-launch">
+    <button id="commercial-research-open" type="button" aria-haspopup="dialog">
+      Pesquisa Comercial 3×3
+    </button>
+  </section>
   <label>Visualização
     <select id="analysisMode"><option value="basic">Básico</option><option value="advanced" selected>Avançado</option></select>
   </label>
@@ -301,6 +306,13 @@ __GEOGRID_MAP_DEPENDENCIES__
   __ZURI_PRINT_CLOSING__
 </main>
 
+<dialog id="commercial-research-dialog" aria-label="Pesquisa Comercial 3×3">
+  <form method="dialog" class="commercial-dialog-actions">
+    <button type="submit">Voltar ao mapa</button>
+  </form>
+  <iframe id="commercial-research-frame" title="Pesquisa Comercial 3×3"></iframe>
+</dialog>
+<script defer src="/static/phase-2a.js"></script>
 <script defer src="/static/app.js"></script>
 </body>
 </html>

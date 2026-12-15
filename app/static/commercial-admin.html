@@ -31,16 +31,17 @@
     </section>
 
     <section id="admin-panel" hidden>
-      <details class="panel">
+      <details class="panel" id="standard-panel">
         <summary>Pesquisas manuais</summary>
         <form id="standard-batch">
-          <label>Modalidade <select id="standard-modality">
+          <label class="standard-legacy">Modalidade <select id="standard-modality">
             <option value="normal">Standard Normal</option>
             <option value="priority">Standard Priority</option>
             <option value="live">Live (painel de pesquisa)</option>
           </select></label>
           <a id="manual-live-link" href="/" hidden>Abrir painel Live</a>
           <div id="standard-fields">
+            <p class="standard-3x3-label" hidden>Standard Normal · Grade 3×3 · nove pontos por palavra-chave.</p>
             <label>Empresa <select id="standard-companies"></select></label>
             <details>
               <summary>Cadastrar empresa</summary>
@@ -52,7 +53,7 @@
             <label>Palavras-chave (separe com |)
               <input id="standard-keywords" maxlength="2100">
             </label>
-            <label>Grade
+            <label class="standard-legacy">Grade
               <select id="standard-grid">
                 <option value="3">3 × 3</option>
                 <option value="5">5 × 5</option>
@@ -61,7 +62,7 @@
               </select>
             </label>
             <label>Espaçamento em km <input id="standard-spacing" type="number" min="0.01" max="50" step="any" value="1"></label>
-            <details>
+            <details class="standard-legacy">
               <summary>Importar várias empresas por CSV</summary>
               <label>Arquivo CSV <input id="standard-csv-file" type="file" accept=".csv,text/csv"></label>
               <label>Lista CSV (se preenchida, será usada na estimativa)

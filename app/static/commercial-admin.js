@@ -12,7 +12,9 @@ const consentFilter = document.getElementById("consent-filter");
 const qualificationFilter = document.getElementById("qualification-filter");
 const providerFilter = document.getElementById("provider-filter");
 
+const mainResearchView = document.body.classList.contains("commercial-embedded");
 let activeKind = "leads";
+let authenticatedOperator = "";
 
 function showMessage(text, isError = false) {
   message.textContent = text;
@@ -31,18 +33,35 @@ async function requestJson(url, options = {}) {
   });
   const payload = response.status === 204 ? null : await response.json();
   if (!response.ok) {
+    if (mainResearchView && response.status === 401 && authenticatedOperator) {
+      setAuthenticated("");
+    }
     const detail = payload?.detail;
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail || response.statusText));
+    const error = new Error(typeof detail === "string" ? detail : JSON.stringify(detail || response.statusText));
+    error.status = response.status;
+    throw error;
   }
   return payload;
 }
 
 function setAuthenticated(operatorId) {
+  authenticatedOperator = operatorId || "";
   loginPanel.hidden = Boolean(operatorId);
   adminPanel.hidden = !operatorId;
   logoutButton.hidden = !operatorId;
   showMessage(operatorId ? `Sessão ativa: ${operatorId}` : "");
-  if (operatorId) loadRecords();
+  if (mainResearchView) {
+    resetStandardQuote();
+    standardCompanies.replaceChildren();
+    standardHistory.replaceChildren(new Option("Selecione um lote", ""));
+    standardProgress.replaceChildren();
+    standardHeatmap.replaceChildren();
+    standardStatus.textContent = "";
+    standardRefresh.disabled = true;
+    if (operatorId) restoreMainResearch(operatorId);
+  } else if (operatorId) {
+    loadRecords();
+  }
 }
 
 function makeCell(value) {
@@ -296,12 +315,24 @@ const standardGrid = document.getElementById("standard-grid");
 const standardSpacing = document.getElementById("standard-spacing");
 const standardHistory = document.getElementById("standard-history");
 const standardHeatmap = document.getElementById("standard-heatmap");
-const manualHeaders = { "X-GeoGrid-Manual": "1" };
+const manualHeaders = mainResearchView
+  ? { "X-GeoGrid-Manual": "1", "X-GeoGrid-Main": "1" }
+  : { "X-GeoGrid-Manual": "1" };
 const standardConfirm = document.getElementById("standard-confirm");
 const standardRefresh = document.getElementById("standard-refresh");
 const standardPath = "/api/commercial/admin/standard-scans";
 const standardStorage = "geogrid.standard-batch";
 let proposedStandard;
+let standardSubmitting = false;
+
+function standardStorageKey() {
+  return mainResearchView ? `${standardStorage}.3x3.${authenticatedOperator}` : standardStorage;
+}
+
+if (mainResearchView) {
+  document.querySelector(".standard-3x3-label").hidden = false;
+  standardForm.closest("details").open = true;
+}
 
 function resetStandardQuote() {
   proposedStandard = undefined;
@@ -309,23 +340,48 @@ function resetStandardQuote() {
 }
 
 async function loadStandardCompanies(selected) {
+  const operator = authenticatedOperator;
   const companies = await requestJson("/api/businesses");
+  if (mainResearchView && authenticatedOperator !== operator) return;
   standardCompanies.replaceChildren(...companies.map((company) => new Option(company.name, company.id)));
   if (selected) standardCompanies.value = String(selected);
 }
 
 async function loadStandardHistory(selected) {
+  const operator = authenticatedOperator;
   const { batches } = await requestJson(standardPath);
+  if (mainResearchView && authenticatedOperator !== operator) return;
   standardHistory.replaceChildren(new Option("Selecione um lote", ""), ...batches.map((batch) =>
     new Option(`${new Date(batch.created_at).toLocaleString("pt-BR")} · ${batch.batch_id}`, batch.batch_id)
   ));
   if (selected) standardHistory.value = selected;
 }
 
-standardForm.closest("details").addEventListener("toggle", async (event) => {
-  if (!event.currentTarget.open) return;
+async function restoreMainResearch(operatorId) {
   try {
-    const pending = JSON.parse(sessionStorage.getItem(standardStorage) || "null");
+    const pending = JSON.parse(sessionStorage.getItem(standardStorageKey()) || "null");
+    const proposal = pending && !pending.batch_id ? JSON.parse(pending.body) : null;
+    const company = proposal?.companies?.[0];
+    await Promise.all([loadStandardCompanies(company?.business_id), loadStandardHistory(pending?.batch_id)]);
+    if (authenticatedOperator !== operatorId) return;
+    standardRefresh.disabled = !standardHistory.value;
+    if (standardHistory.value) await refreshStandard();
+    if (company && standardCompanies.value) {
+      standardKeywords.value = company.keywords.join(" | ");
+      standardSpacing.value = company.spacing_km;
+      proposedStandard = proposal;
+      standardConfirm.disabled = false;
+      standardStatus.textContent = `Envio sem confirmação. Recupere-o com o mesmo custo aprovado (US$ ${proposal.approved_total_usd}).`;
+    }
+  } catch (error) {
+    if (authenticatedOperator === operatorId) standardStatus.textContent = error.message;
+  }
+}
+
+standardForm.closest("details").addEventListener("toggle", async (event) => {
+  if (mainResearchView || !event.currentTarget.open) return;
+  try {
+    const pending = JSON.parse(sessionStorage.getItem(standardStorageKey()) || "null");
     await Promise.all([loadStandardCompanies(), loadStandardHistory(pending?.batch_id)]);
     standardRefresh.disabled = !standardHistory.value;
   } catch (error) {
@@ -359,11 +415,13 @@ document.getElementById("standard-new-business").addEventListener("click", async
 });
 
 function standardPayload() {
-  if (standardCsv.value.trim()) return { modality: standardMode.value, csv_text: standardCsv.value };
-  return { modality: standardMode.value, companies: [{
+  if (!mainResearchView && standardCsv.value.trim()) {
+    return { modality: standardMode.value, csv_text: standardCsv.value };
+  }
+  return { modality: mainResearchView ? "normal" : standardMode.value, companies: [{
     business_id: Number(standardCompanies.value),
     keywords: standardKeywords.value.split("|").map((word) => word.trim()).filter(Boolean),
-    grid_size: Number(standardGrid.value),
+    grid_size: mainResearchView ? 3 : Number(standardGrid.value),
     spacing_km: Number(standardSpacing.value),
   }] };
 }
@@ -503,27 +561,41 @@ async function refreshStandard() {
 }
 
 standardConfirm.addEventListener("click", async () => {
-  if (!proposedStandard) return;
+  if (!proposedStandard || standardSubmitting) return;
   const body = JSON.stringify(proposedStandard);
+  const storageKey = standardStorageKey();
+  let awaitingResponse = false;
+  standardSubmitting = true;
   standardConfirm.disabled = true;
   try {
-    const previous = JSON.parse(sessionStorage.getItem(standardStorage) || "null");
+    const previous = JSON.parse(sessionStorage.getItem(storageKey) || "null");
     if (previous && !previous.batch_id && previous.body !== body) {
       throw new Error("Existe um envio pendente. Reenvie o mesmo lote para recuperar o identificador.");
     }
-    const key = previous?.body === body ? previous.key : crypto.randomUUID();
-    sessionStorage.setItem(standardStorage, JSON.stringify({ body, key, batch_id: previous?.body === body ? previous.batch_id : null }));
+    const replay = previous?.body === body && (!mainResearchView || !previous.batch_id);
+    const key = replay ? previous.key : crypto.randomUUID();
+    sessionStorage.setItem(storageKey, JSON.stringify({ body, key, batch_id: replay ? previous.batch_id : null }));
+    awaitingResponse = true;
     const result = await requestJson(standardPath, {
       method: "POST", body, headers: { ...manualHeaders, "Idempotency-Key": key },
     });
-    sessionStorage.setItem(standardStorage, JSON.stringify({ body, key, batch_id: result.batch_id }));
+    awaitingResponse = false;
+    sessionStorage.setItem(storageKey, JSON.stringify({ body, key, batch_id: result.batch_id }));
+    resetStandardQuote();
     await loadStandardHistory(result.batch_id);
     standardRefresh.disabled = false;
     await refreshStandard();
-    resetStandardQuote();
   } catch (error) {
-    standardStatus.textContent = error.message;
+    if (mainResearchView && awaitingResponse && [400, 403, 409, 422, 429].includes(error.status)) {
+      sessionStorage.removeItem(storageKey);
+      resetStandardQuote();
+    }
+    standardStatus.textContent = mainResearchView && awaitingResponse && error instanceof TypeError
+      ? "Envio sem confirmação. Tente recuperar com a mesma chave."
+      : error.message;
     standardConfirm.disabled = !proposedStandard;
+  } finally {
+    standardSubmitting = false;
   }
 });
 standardRefresh.addEventListener("click", refreshStandard);

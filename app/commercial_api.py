@@ -483,16 +483,30 @@ def commercial_config():
 
 @router.get("/api/commercial/admin", response_class=HTMLResponse)
 def commercial_admin_page():
-    page = Path(__file__).parent / "static" / "commercial-admin.html"
+    return _commercial_admin_view()
+
+
+@router.get("/api/commercial/admin/research-3x3", response_class=HTMLResponse)
+def commercial_research_view():
+    return _commercial_admin_view(embedded=True)
+
+
+def _commercial_admin_view(*, embedded: bool = False):
+    page = (Path(__file__).parent / "static" / "commercial-admin.html").read_text(encoding="utf-8")
+    ancestors = "'self'" if embedded else "'none'"
+    if embedded:
+        page = page.replace("<body>", '<body class="commercial-embedded">', 1)
+        page = page.replace("<h1>Oportunidades comerciais</h1>", "<h1>Pesquisa Comercial 3×3</h1>", 1)
     return HTMLResponse(
-        page.read_text(encoding="utf-8"),
+        page,
         headers={
             "Content-Security-Policy": (
                 "default-src 'self'; connect-src 'self'; style-src 'self'; "
-                "script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
+                f"script-src 'self'; img-src 'self' data:; frame-ancestors {ancestors}; "
                 "base-uri 'none'; form-action 'self'"
             ),
             "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
         },
     )
 

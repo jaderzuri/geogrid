@@ -217,3 +217,7 @@ td {
 .standard-heatmap [data-rank="mid"] { background: #f3df90; }
 .standard-heatmap [data-rank="low"] { background: #edb39b; }
 .standard-heatmap [data-rank="outside"] { background: #efaaaa; }
+
+.commercial-embedded #admin-panel > :not(#standard-panel),
+.commercial-embedded .standard-legacy { display: none; }
+.commercial-embedded .shell { max-width: 680px; }

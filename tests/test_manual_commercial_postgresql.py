@@ -89,7 +89,26 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         }).status_code == 200
         assert client.post(path + "/quote", json=payload).status_code == 403
         assert client.post(path + "/quote", json=payload, headers={**csrf, "Origin": "https://other.test"}).status_code == 403
-        quote = client.post(path + "/quote", json=payload, headers=csrf)
+        main_headers = {**csrf, "X-GeoGrid-Main": "1"}
+        registration = {"name": "Empresa cadastrada no painel", "lat": -23.5, "lng": -46.6}
+        monkeypatch.setenv("GEOGRID_MANUAL_COMMERCIAL_ENABLED", "false")
+        assert client.post(path + "/businesses", headers=main_headers, json=registration).status_code == 503
+        monkeypatch.setenv("GEOGRID_MANUAL_COMMERCIAL_ENABLED", "true")
+        registered = client.post(path + "/businesses", headers=main_headers, json=registration)
+        assert registered.status_code == 201
+        assert db.get_business(registered.json()["id"])["name"] == registration["name"]
+
+        main_payload = {"modality": "normal", "companies": [{
+            "business_id": business, "keywords": ["palavra sintética"], "grid_size": 3,
+        }]}
+        assert client.post(path + "/quote", json=payload, headers=main_headers).status_code == 422
+        assert client.post(path + "/quote", json={
+            **main_payload, "modality": "priority",
+        }, headers=main_headers).status_code == 422
+        assert client.post(path + "/quote", json={
+            "companies": [{**main_payload["companies"][0], "grid_size": 5}],
+        }, headers=main_headers).status_code == 422
+        quote = client.post(path + "/quote", json=main_payload, headers=main_headers)
         assert quote.status_code == 200, quote.text
         assert quote.json()["queries"] == 9
         assert Decimal(quote.json()["total_usd"]) == Decimal(".009")
@@ -98,7 +117,8 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         }).json()
         assert (large["enabled"], large["required_capacity"], large["max_pending_tasks"]) == (False, 25, 9)
 
-        headers = {**csrf, "Idempotency-Key": str(batch)}
+        payload = main_payload
+        headers = {**main_headers, "Idempotency-Key": str(batch)}
         with psycopg.connect(dsn) as connection:
             connection.execute("""
                 INSERT INTO geogrid_budget(scope_type,scope_key,cap_amount_usd)
@@ -109,6 +129,8 @@ def test_permanent_manual_commercial_policy(monkeypatch, tmp_path):
         assert client.post(path, json={**payload, "approved_total_usd": ".009"}, headers=headers).status_code == 409
         with psycopg.connect(dsn) as connection:
             connection.execute("UPDATE geogrid_budget SET cap_amount_usd=.1 WHERE scope_type='daily'")
+
+        assert client.post(path, json={**payload, "approved_total_usd": ".008"}, headers=headers).status_code == 409
 
         def submit():
             return client.post(path, json={**payload, "approved_total_usd": ".009"}, headers=headers)

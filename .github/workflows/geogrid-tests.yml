@@ -5,6 +5,7 @@ on:
   pull_request:
     branches:
       - main
+      - release/manual-commercial-3x3-v1
   push:
     branches:
       - feature/metricas-zuri
